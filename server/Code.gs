@@ -1,0 +1,323 @@
+/**
+ * 회의노트 처리 서버 (Google Apps Script)
+ * - 앱(또는 아이폰 단축어)이 녹음 파일을 올리면 구글 드라이브 '회의노트' 폴더에 저장
+ * - 1분마다 자동으로 받아쓰기 → 정리를 진행 (폰 화면을 꺼도 됨)
+ * - 앱이 결과를 받아감
+ *
+ * 설치: 아래 GEMINI_KEY 에 키를 붙여넣고 → setup 실행 → 배포(웹 앱)
+ */
+const GEMINI_KEY = '여기에_Gemini_키_붙여넣기';
+const MODEL = 'gemini-flash-latest';
+
+const INLINE_LIMIT = 14 * 1024 * 1024; // 이보다 큰 녹음은 Gemini 파일 업로드 방식으로 보냄
+const ACTIVE = ['queued', 'transcribing', 'summarizing'];
+const P = PropertiesService.getScriptProperties();
+
+/* ===== 처음 한 번 실행 ===== */
+function setup() {
+  if (!GEMINI_KEY || GEMINI_KEY.indexOf('여기에') === 0) throw new Error('맨 위 GEMINI_KEY 에 Gemini 키를 먼저 붙여넣고 저장해 주세요.');
+  if (!P.getProperty('FOLDER_ID')) P.setProperty('FOLDER_ID', DriveApp.createFolder('회의노트').getId());
+  if (!P.getProperty('TOKEN')) P.setProperty('TOKEN', Utilities.getUuid().replace(/-/g, '').slice(0, 16));
+  ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'processQueue') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('processQueue').timeBased().everyMinutes(1).create();
+  gemini_([{ text: '{"ok":true} 를 그대로 JSON으로 답해.' }]); // 키 확인
+  Logger.log('설치 완료! 앱 설정과 단축어에 넣을 서버 비밀번호: ' + P.getProperty('TOKEN'));
+}
+
+/* ===== 앱 요청 받기 ===== */
+function doGet() {
+  return ContentService.createTextOutput('회의노트 서버가 작동 중이에요.');
+}
+function doPost(e) {
+  let req;
+  try { req = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: '요청을 읽지 못했어요.' }); }
+  if (!req || req.token !== P.getProperty('TOKEN')) return out_({ ok: false, error: '서버 비밀번호가 맞지 않아요. 앱 설정을 확인해 주세요.' });
+  try {
+    switch (req.action) {
+      case 'ping': return out_({ ok: true });
+      case 'upload': return out_(upload_(req));
+      case 'list': return out_({ ok: true, items: list_() });
+      case 'get': return out_(get_(req.id));
+      case 'retry': return out_(retry_(req));
+      case 'delete': return out_(delete_(req.id));
+    }
+    return out_({ ok: false, error: '알 수 없는 요청이에요.' });
+  } catch (err) {
+    return out_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+function upload_(r) {
+  const id = String(r.id || ('sc' + Date.now())).replace(/[^\w-]/g, '');
+  const part = Math.max(0, Number(r.part) || 0), parts = Math.max(1, Number(r.parts) || 1);
+  const mime = normMime_(r.mime, r.filename);
+  const b64 = String(r.data || '').replace(/^data:[^,]*,/, '').replace(/\s/g, '');
+  if (!b64) throw new Error('녹음 파일이 비어 있어요.');
+  const bytes = Utilities.base64Decode(b64);
+  const file = folder_().createFile(Utilities.newBlob(bytes, mime, id + '_' + (part + 1) + '.' + ext_(mime)));
+
+  let job = readJob_(id);
+  if (!job) {
+    const created = Number(r.createdAt) || Date.now();
+    job = { id: id, title: '', titleAuto: true, attendees: '', createdAt: created, parts: [], expectedParts: parts,
+      status: 'receiving', utterances: [], summary: null, speakerNames: {}, attempts: 0, notBefore: 0, error: '' };
+  }
+  let title = String(r.title || '').trim().replace(/\.(m4a|mp3|wav|aac|mp4|caf|webm)$/i, '');
+  if (title) { job.title = title; job.titleAuto = r.titleAuto !== false && !!r.titleAuto; }
+  if (r.source === 'shortcut') job.titleAuto = true;
+  if (!job.title) { job.title = '회의 ' + Utilities.formatDate(new Date(job.createdAt), 'Asia/Seoul', 'M/d HH:mm'); job.titleAuto = true; }
+  if (r.attendees) job.attendees = String(r.attendees);
+  const old = job.parts[part];
+  if (old && old.fileId) { try { DriveApp.getFileById(old.fileId).setTrashed(true); } catch (e) {} }
+  job.expectedParts = parts;
+  job.parts[part] = { fileId: file.getId(), mime: mime, duration: Number(r.duration) || 0, size: bytes.length };
+  const got = job.parts.filter(Boolean).length;
+  if (got >= parts) Object.assign(job, { status: 'queued', step: 0, utterances: [], summary: null, error: '', attempts: 0, notBefore: 0 });
+  saveJob_(job);
+  return { ok: true, id: id, received: got, parts: parts };
+}
+
+function list_() {
+  const idx = readJson_('index.json') || {};
+  return Object.keys(idx).map(k => idx[k]).sort((a, b) => b.createdAt - a.createdAt);
+}
+function get_(id) {
+  const job = readJob_(id);
+  if (!job) return { ok: false, error: '서버에 이 회의가 없어요.' };
+  job.links = job.parts.filter(Boolean).map(p => 'https://drive.google.com/file/d/' + p.fileId + '/view');
+  return { ok: true, job: job };
+}
+function retry_(r) {
+  const job = readJob_(r.id);
+  if (!job) return { ok: false, error: '서버에 이 회의가 없어요.' };
+  if (r.speakerNames) job.speakerNames = r.speakerNames;
+  if (r.title) { job.title = String(r.title); job.titleAuto = false; }
+  if (job.parts.filter(Boolean).length < job.expectedParts) return { ok: false, error: '녹음 파일이 다 올라오지 않았어요. 앱에서 다시 올려 주세요.' };
+  const onlySummary = r.onlySummary && job.utterances && job.utterances.length;
+  Object.assign(job, { status: onlySummary ? 'summarizing' : 'queued', step: 0, error: '', attempts: 0, notBefore: 0 });
+  if (!onlySummary) { job.utterances = []; job.summary = null; }
+  saveJob_(job);
+  return { ok: true };
+}
+function delete_(id) {
+  const job = readJob_(id);
+  if (job) {
+    job.parts.filter(Boolean).forEach(p => { try { DriveApp.getFileById(p.fileId).setTrashed(true); } catch (e) {} });
+    const it = folder_().getFilesByName('job_' + id + '.json');
+    while (it.hasNext()) it.next().setTrashed(true);
+  }
+  withLock_(() => { const idx = readJson_('index.json') || {}; delete idx[id]; writeJson_('index.json', idx); });
+  return { ok: true };
+}
+
+/* ===== 1분마다 실행: 받아쓰기·정리 ===== */
+function processQueue() {
+  if (P.getProperty('PENDING') !== '1') return;
+  const running = Number(P.getProperty('RUNNING') || 0);
+  if (running && Date.now() - running < 7 * 60 * 1000) return; // 앞 실행이 아직 도는 중
+  P.setProperty('RUNNING', String(Date.now()));
+  const start = Date.now();
+  try {
+    while (Date.now() - start < 150 * 1000) { // 한 번 실행에 2분 30초 안쪽만 시작 (최대 6분 제한 대비)
+      const idx = readJson_('index.json') || {};
+      const ids = Object.keys(idx).filter(k => ACTIVE.indexOf(idx[k].status) >= 0 && !(idx[k].notBefore > Date.now()))
+        .sort((a, b) => idx[a].createdAt - idx[b].createdAt);
+      if (!ids.length) {
+        if (!Object.keys(idx).some(k => ACTIVE.indexOf(idx[k].status) >= 0)) P.setProperty('PENDING', '0');
+        return;
+      }
+      const job = readJob_(ids[0]);
+      if (!job) { withLock_(() => { const x = readJson_('index.json') || {}; delete x[ids[0]]; writeJson_('index.json', x); }); continue; }
+      step_(job);
+    }
+  } finally {
+    P.deleteProperty('RUNNING');
+  }
+}
+
+function step_(job) {
+  job.attempts = (job.attempts || 0) + 1;
+  if (job.attempts > 4) return fail_(job, job.lastError || '여러 번 시도했지만 처리하지 못했어요. 앱에서 다시 정리를 눌러 주세요.');
+  saveJob_(job); // 시도 횟수를 먼저 저장 (중간에 멈춰도 무한 반복 안 되게)
+  try {
+    if (job.status === 'queued') { job.status = 'transcribing'; job.step = 0; job.utterances = []; }
+    if (job.status === 'transcribing') {
+      const parts = job.parts.filter(Boolean);
+      const i = job.step || 0;
+      let offset = 0;
+      for (let k = 0; k < i; k++) offset += parts[k].duration || 0;
+      const known = [];
+      job.utterances.forEach(u => { if (known.indexOf(u.speaker) < 0) known.push(u.speaker); });
+      const res = gemini_([audioPart_(parts[i]), { text: transcribePrompt_(job, known) }]);
+      const list = Array.isArray(res.utterances) ? res.utterances : (Array.isArray(res) ? res : []);
+      list.forEach(u => {
+        const text = String(u.text || '').trim();
+        if (text) job.utterances.push({ speaker: String(u.speaker || '참석자').trim(), time: offset + parseTime_(u.time), text: text });
+      });
+      // 길이를 모르는 파일(단축어로 올린 파일)은 마지막 말 시점으로 대신함
+      if (!parts[i].duration && job.utterances.length) parts[i].duration = Math.max(0, job.utterances[job.utterances.length - 1].time - offset) + 5;
+      job.step = i + 1; job.attempts = 0;
+      if (job.step >= parts.length) {
+        if (!job.utterances.length) { const e = new Error('녹음에서 말소리를 찾지 못했어요.'); e.permanent = true; throw e; }
+        job.status = 'summarizing';
+      }
+      return saveJob_(job);
+    }
+    if (job.status === 'summarizing') {
+      const s = gemini_([{ text: summaryPrompt_(job) }]);
+      job.summary = s;
+      if (job.titleAuto && s && s.title) job.title = String(s.title).slice(0, 40);
+      Object.assign(job, { status: 'done', attempts: 0, error: '', lastError: '' });
+      return saveJob_(job);
+    }
+  } catch (err) {
+    job.lastError = String(err && err.message || err);
+    if (err && err.status === 429) { job.attempts = Math.max(0, job.attempts - 1); job.notBefore = Date.now() + 90 * 1000; return saveJob_(job); }
+    if ((err && err.permanent) || job.attempts >= 3) return fail_(job, job.lastError);
+    job.notBefore = Date.now() + 60 * 1000;
+    saveJob_(job);
+  }
+}
+function fail_(job, msg) { Object.assign(job, { status: 'error', error: msg, attempts: 0 }); saveJob_(job); }
+
+/* ===== Gemini ===== */
+function audioPart_(p) {
+  const file = DriveApp.getFileById(p.fileId);
+  if (file.getSize() <= INLINE_LIMIT) return { inline_data: { mime_type: p.mime, data: Utilities.base64Encode(file.getBlob().getBytes()) } };
+  // 큰 파일: Gemini 파일 업로드 (48시간 보관되므로 재사용)
+  if (p.geminiUri && Date.now() - (p.geminiAt || 0) < 40 * 3600 * 1000) return { file_data: { mime_type: p.mime, file_uri: p.geminiUri } };
+  const bytes = file.getBlob().getBytes();
+  const start = fetch_('https://generativelanguage.googleapis.com/upload/v1beta/files', {
+    method: 'post', contentType: 'application/json',
+    headers: { 'x-goog-api-key': GEMINI_KEY, 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(bytes.length), 'X-Goog-Upload-Header-Content-Type': p.mime },
+    payload: JSON.stringify({ file: { display_name: file.getName() } })
+  });
+  checkHttp_(start);
+  const h = start.getAllHeaders(); let upUrl = '';
+  Object.keys(h).forEach(k => { if (k.toLowerCase() === 'x-goog-upload-url') upUrl = h[k]; });
+  if (!upUrl) throw new Error('Gemini 파일 업로드 주소를 받지 못했어요.');
+  const up = fetch_(upUrl, { method: 'post', contentType: p.mime, headers: { 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' }, payload: bytes });
+  checkHttp_(up);
+  let f = JSON.parse(up.getContentText()).file;
+  for (let i = 0; i < 30 && f.state === 'PROCESSING'; i++) {
+    Utilities.sleep(3000);
+    const g = fetch_('https://generativelanguage.googleapis.com/v1beta/' + f.name, { headers: { 'x-goog-api-key': GEMINI_KEY } });
+    checkHttp_(g); f = JSON.parse(g.getContentText());
+  }
+  if (f.state !== 'ACTIVE') throw new Error('Gemini가 녹음 파일을 처리하지 못했어요. (' + f.state + ')');
+  p.geminiUri = f.uri; p.geminiAt = Date.now();
+  return { file_data: { mime_type: f.mimeType || p.mime, file_uri: f.uri } };
+}
+
+function gemini_(parts) {
+  const r = fetch_('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent', {
+    method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': GEMINI_KEY },
+    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0.2, maxOutputTokens: 65536, responseMimeType: 'application/json' } })
+  });
+  checkHttp_(r);
+  const data = JSON.parse(r.getContentText());
+  const cand = data.candidates && data.candidates[0];
+  if (!cand) throw new Error('AI가 답을 주지 않았어요.' + (data.promptFeedback && data.promptFeedback.blockReason ? ' (' + data.promptFeedback.blockReason + ')' : ''));
+  if (cand.finishReason === 'MAX_TOKENS') { const e = new Error('녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 20분 단위로 나눠서 녹음해 주세요.'); e.permanent = true; throw e; }
+  const text = ((cand.content && cand.content.parts) || []).filter(x => !x.thought && x.text).map(x => x.text).join('');
+  return parseJson_(text);
+}
+function fetch_(url, opt) {
+  opt.muteHttpExceptions = true;
+  try { return UrlFetchApp.fetch(url, Object.assign({ timeoutSeconds: 330 }, opt)); }
+  catch (e) {
+    if (/timeoutSeconds|attribute|Invalid argument/i.test(String(e.message))) return UrlFetchApp.fetch(url, opt);
+    throw e;
+  }
+}
+function checkHttp_(r) {
+  const code = r.getResponseCode();
+  if (code >= 200 && code < 300) return;
+  let msg = ''; try { msg = JSON.parse(r.getContentText()).error.message; } catch (e) { msg = r.getContentText().slice(0, 200); }
+  let text = '오류 (' + code + '): ' + msg;
+  if (code === 429) text = '무료 사용량을 잠깐 넘었어요. 잠시 뒤 자동으로 다시 시도해요.';
+  else if (code === 400 && /API key|API_KEY/i.test(msg)) text = 'Gemini 키가 맞지 않아요. Apps Script 맨 위 GEMINI_KEY 를 확인해 주세요.';
+  else if (code === 401 || code === 403) text = 'Gemini 키 권한 문제예요. (' + msg + ')';
+  else if (code === 404) text = '모델 이름을 찾을 수 없어요. (' + msg + ')';
+  else if (code >= 500) text = '구글 서버가 잠시 바빠요. 자동으로 다시 시도해요.';
+  const e = new Error(text); e.status = code; e.permanent = [400, 401, 403, 404].indexOf(code) >= 0; throw e;
+}
+function parseJson_(text) {
+  let t = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  try { return JSON.parse(t); } catch (e) {
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch (e2) {} }
+    throw new Error('AI 답을 읽지 못했어요.');
+  }
+}
+
+/* ===== 프롬프트 ===== */
+function transcribePrompt_(job, known) {
+  return '이 녹음은 한국어 회의(또는 통화)야. 들리는 말을 빠짐없이 그대로 받아적어 줘.\n규칙:\n' +
+    '- 말하는 사람을 목소리로 구분해서 나눠 줘. 이름을 모르면 "참석자1", "참석자2" 처럼 적어.\n' +
+    (job.attendees ? '- 참석자 명단: ' + job.attendees + '. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.\n' : '') +
+    (known.length ? '- 앞 구간에서 쓴 화자 이름: ' + known.join(', ') + '. 같은 사람이면 같은 이름을 그대로 써.\n' : '') +
+    '- 요약하거나 고치지 말고 들리는 대로 적어. "음", "어" 같은 군말만 빼.\n- 잘 안 들리는 부분은 [안 들림]으로 적어.\n' +
+    '- time 은 그 말이 시작된 시점(이 녹음 시작 기준, "분:초").\n- 사람이 바뀔 때마다 새 항목으로 나눠.\n' +
+    '다음 JSON 형식으로만 답해:\n{"utterances":[{"speaker":"참석자1","time":"0:05","text":"..."}]}';
+}
+function summaryPrompt_(job) {
+  const names = job.speakerNames || {};
+  const tr = job.utterances.map(u => (names[u.speaker] || u.speaker) + ' (' + fmtTime_(u.time) + '): ' + u.text).join('\n');
+  return '아래는 한국어 회의 받아쓰기야.' + (job.titleAuto ? '' : ' 회의 제목: ' + job.title) + (job.attendees ? ' / 참석자: ' + job.attendees : '') + '\n' +
+    '제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.\n' +
+    '다음 JSON 형식으로만 답해:\n' +
+    '{"title":"내용을 대표하는 짧은 제목 (20자 이내)","summary":["핵심 내용을 3~7개 문장으로"],"decisions":["정해진 것. 없으면 빈 배열"],' +
+    '"todos":[{"task":"할 일","owner":"담당자(모르면 빈 문자열)","due":"기한(모르면 빈 문자열)"}],"numbers":["언급된 금액·수량·치수·날짜 등 숫자 정보. 없으면 빈 배열"]}\n\n받아쓰기:\n' + tr;
+}
+
+/* ===== 저장 ===== */
+function folder_() { return DriveApp.getFolderById(P.getProperty('FOLDER_ID')); }
+function readJson_(name) {
+  const it = folder_().getFilesByName(name);
+  return it.hasNext() ? JSON.parse(it.next().getBlob().getDataAsString('UTF-8')) : null;
+}
+function writeJson_(name, obj) {
+  const f = folder_(), it = f.getFilesByName(name), s = JSON.stringify(obj);
+  if (it.hasNext()) it.next().setContent(s); else f.createFile(name, s, 'application/json');
+}
+function readJob_(id) { return readJson_('job_' + String(id).replace(/[^\w-]/g, '') + '.json'); }
+function saveJob_(job) {
+  job.updatedAt = Date.now();
+  writeJson_('job_' + job.id + '.json', job);
+  withLock_(() => {
+    const idx = readJson_('index.json') || {};
+    idx[job.id] = { id: job.id, title: job.title, status: job.status, createdAt: job.createdAt, updatedAt: job.updatedAt,
+      duration: job.parts.filter(Boolean).reduce((a, p) => a + (p.duration || 0), 0), error: job.error || '',
+      notBefore: job.notBefore || 0, step: job.step || 0, parts: job.expectedParts };
+    writeJson_('index.json', idx);
+  });
+  if (ACTIVE.indexOf(job.status) >= 0) P.setProperty('PENDING', '1');
+}
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/* ===== 도우미 ===== */
+function normMime_(mime, name) {
+  const t = String(mime || '').toLowerCase(), x = String(name || '').split('.').pop().toLowerCase();
+  if (/mp4|m4a/.test(t) || x === 'm4a' || x === 'mp4') return 'audio/mp4';
+  if (/webm/.test(t) || x === 'webm') return 'audio/webm';
+  if (/mpeg|mp3/.test(t) || x === 'mp3') return 'audio/mp3';
+  if (/wav/.test(t) || x === 'wav') return 'audio/wav';
+  if (/aac/.test(t) || x === 'aac') return 'audio/aac';
+  if (/ogg/.test(t)) return 'audio/ogg';
+  return 'audio/mp4';
+}
+function ext_(mime) { return { 'audio/webm': 'webm', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/aac': 'aac', 'audio/ogg': 'ogg' }[mime] || 'm4a'; }
+function parseTime_(s) {
+  if (typeof s === 'number') return s;
+  const p = String(s || '0').split(':').map(Number);
+  if (p.some(isNaN)) return 0;
+  return p.reduce((a, b) => a * 60 + b, 0);
+}
+function fmtTime_(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }

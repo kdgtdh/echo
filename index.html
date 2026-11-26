@@ -86,6 +86,10 @@ const settings = {
   set model(v){ localStorage.setItem("mn_model", v.trim() || DEFAULT_MODEL); },
   get people(){ try { return JSON.parse(localStorage.getItem("mn_people") || "[]"); } catch(e){ return []; } },
   set people(v){ localStorage.setItem("mn_people", JSON.stringify(v)); },
+  get server(){ return localStorage.getItem("mn_server") || ""; },
+  set server(v){ localStorage.setItem("mn_server", v.trim()); },
+  get token(){ return localStorage.getItem("mn_token") || ""; },
+  set token(v){ localStorage.setItem("mn_token", v.trim()); },
   get extra(){ return localStorage.getItem("mn_extra") || ""; },
   set extra(v){ localStorage.setItem("mn_extra", v); }
 };
@@ -131,7 +135,99 @@ function blobDuration(blob){
     a.onerror = () => fin(0); setTimeout(() => fin(0), 5000);
   });
 }
-const STATUS = { recording:"녹음 중단됨", ready:"정리 대기", working:"정리 중", done:"정리 완료", error:"오류" };
+const STATUS = { recording:"녹음 중단됨", ready:"정리 대기", working:"정리 중", uploading:"올리는 중", done:"정리 완료", error:"오류" };
+const SERVER_STATUS = { receiving:"올리는 중", queued:"정리 대기", transcribing:"받아쓰는 중", summarizing:"정리하는 중", done:"정리 완료", error:"오류" };
+function statusLabel(m){ return m.status === "server" ? (SERVER_STATUS[(m.server && m.server.status) || "queued"] || "정리 중") : (STATUS[m.status] || ""); }
+
+/* ===== 처리 서버 (구글 Apps Script) — 화면을 꺼도 구글 쪽에서 받아쓰기·정리 ===== */
+const serverOn = () => !!(settings.server && settings.token);
+async function api(action, body){
+  let r;
+  try { r = await fetch(settings.server, { method: "POST", body: JSON.stringify(Object.assign({ token: settings.token, action }, body || {})) }); }
+  catch(e){ throw new Error("처리 서버에 연결하지 못했어요. 인터넷 연결이나 설정의 서버 주소를 확인해 주세요. (" + e.message + ")"); }
+  let j; try { j = await r.json(); } catch(e){ throw new Error("처리 서버의 답을 읽지 못했어요. 설정의 서버 주소가 /exec 로 끝나는지 확인해 주세요."); }
+  if (!j.ok) throw new Error(j.error || "처리 서버 오류");
+  return j;
+}
+function refresh(id){ if (current.view === "detail" && current.arg === id) renderDetail(id); else if (current.view === "list") renderList(); }
+async function autoProcess(id){ if (serverOn()) return uploadToServer(id); if (settings.key) return processMeeting(id); }
+async function uploadToServer(id){
+  if (working[id]) return; working[id] = true; wakeOn();
+  const m = await getM(id);
+  const setProg = msg => { progress[id] = msg; const el = document.getElementById("prog"); if (el && current.arg === id) el.textContent = msg; };
+  try {
+    m.status = "uploading"; m.error = ""; await putM(m); refresh(id);
+    for (let i = 0; i < m.segments.length; i++) {
+      const g = m.segments[i];
+      setProg(`녹음 올리는 중… (${i + 1}/${m.segments.length})`);
+      await api("upload", { id: m.id, title: m.titleAuto ? "" : m.title, titleAuto: !!m.titleAuto, attendees: m.attendees || "", createdAt: m.createdAt,
+        part: i, parts: m.segments.length, mime: geminiMime(g), duration: g.duration || 0, data: await blobToBase64(g.blob) });
+    }
+    m.uploaded = true; m.status = "server"; m.server = { status: "queued" }; await putM(m);
+    toast("올렸어요. 이제 화면을 꺼도 돼요");
+    startPolling();
+  } catch(e){
+    m.status = "error"; m.error = "녹음을 서버에 올리지 못했어요. '다시 올리기'를 눌러 주세요.\n" + e.message; await putM(m);
+  } finally {
+    working[id] = false; progress[id] = "";
+    if (!rec.active && !Object.values(working).some(Boolean)) wakeOff();
+    refresh(id);
+  }
+}
+async function serverRetry(id, onlySummary){
+  const m = await getM(id);
+  try {
+    await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {} });
+    if (!onlySummary) { m.utterances = []; m.speakerNames = {}; m.summary = null; }
+    m.status = "server"; m.error = ""; m.server = { status: onlySummary ? "summarizing" : "queued" }; await putM(m);
+    toast("구글에서 다시 정리해요. 화면을 꺼도 돼요"); startPolling();
+  } catch(e){ alert(e.message); }
+  refresh(id);
+}
+let syncing = false, lastSync = 0;
+async function syncServer(force){
+  if (!serverOn() || syncing || (!force && Date.now() - lastSync < 5000)) return;
+  syncing = true; lastSync = Date.now();
+  const changed = new Set();
+  try {
+    const items = (await api("list")).items || [];
+    for (const it of items) {
+      let m = await getM(it.id);
+      if (m && !m.uploaded && !m.remoteOnly) continue; // 이 폰에서 올리는 중이거나 폰에서만 처리한 회의
+      if (!m) {
+        if (it.status === "receiving") continue;
+        m = { id: it.id, title: it.title, titleAuto: true, attendees: "", createdAt: it.createdAt, duration: it.duration || 0, segments: [], status: "server", speakerNames: {}, remoteOnly: true };
+        changed.add(it.id);
+      }
+      const before = JSON.stringify([m.status, m.server && m.server.status, m.serverUpdatedAt, m.error]);
+      m.server = it;
+      if (!m.duration && it.duration) m.duration = it.duration;
+      if (it.status === "done") {
+        if (m.serverUpdatedAt !== it.updatedAt) {
+          const job = (await api("get", { id: it.id })).job;
+          m.utterances = job.utterances || []; m.summary = job.summary; m.links = job.links || [];
+          if (m.titleAuto !== false) m.title = job.title;
+          m.status = "done"; m.error = ""; m.serverUpdatedAt = it.updatedAt;
+        }
+      } else if (it.status === "error") { m.status = "error"; m.error = it.error; }
+      else m.status = "server";
+      if (changed.has(it.id) || JSON.stringify([m.status, m.server && m.server.status, m.serverUpdatedAt, m.error]) !== before) { await putM(m); changed.add(it.id); }
+    }
+  } catch(e){ console.warn(e); }
+  finally { syncing = false; }
+  if (changed.size) { if (current.view === "list") renderList(); else if (current.view === "detail" && changed.has(current.arg)) renderDetail(current.arg); }
+  if ((await getAll()).some(m => m.status === "server")) startPolling();
+}
+let pollTimer = null;
+function startPolling(){
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    if (document.visibilityState !== "visible") return;
+    if (!(await getAll()).some(m => m.status === "server")) { clearInterval(pollTimer); pollTimer = null; return; }
+    syncServer(true);
+  }, 15000);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncServer(true); });
 
 /* ===== 화면 전환 ===== */
 let current = { view: "list" };
@@ -150,7 +246,7 @@ async function render(){
 /* ===== 1. 회의 목록 ===== */
 async function renderList(){
   const list = (await getAll()).sort((a, b) => b.createdAt - a.createdAt);
-  const noKey = !settings.key;
+  const noKey = !settings.key && !serverOn();
   $app.innerHTML = `
     <header><h1>회의노트</h1>
       <button class="icon" id="bImport">파일 가져오기</button>
@@ -160,21 +256,22 @@ async function renderList(){
       <button class="card item" data-id="${m.id}">
         <div class="t">${esc(m.title)}</div>
         <div class="sub">${fmtDate(m.createdAt)} · ${fmtTime(m.duration || 0)}
-          <span class="badge ${m.status === "error" ? "err" : (m.status === "done" ? "" : "warn")}">${STATUS[m.status] || ""}</span></div>
+          <span class="badge ${m.status === "error" ? "err" : (m.status === "done" ? "" : "warn")}">${statusLabel(m)}</span></div>
       </button>`).join("") : `<div class="empty">아직 회의가 없어요.<br>아래 빨간 버튼을 눌러 녹음을 시작하세요.</div>`}
     <button class="fab" id="bRec">녹음</button>`;
   $app.querySelectorAll(".item").forEach(b => b.onclick = () => go("detail", b.dataset.id));
   document.getElementById("bRec").onclick = () => go("record");
   document.getElementById("bSet").onclick = () => go("settings");
   document.getElementById("bImport").onclick = () => document.getElementById("filePick").click();
+  syncServer();
 }
 document.getElementById("filePick").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   const dur = await blobDuration(f);
   const m = { id: uid(), title: f.name.replace(/\.[^.]+$/, "") || "가져온 녹음", attendees: "", createdAt: Date.now(),
-    duration: dur, segments: [{ blob: f, mime: f.type || guessMime(f.name), duration: dur }], status: "ready", speakerNames: {} };
+    duration: dur, segments: [{ blob: f, mime: f.type || guessMime(f.name), duration: dur }], status: "ready", speakerNames: {}, titleAuto: true };
   await putM(m); go("detail", m.id);
-  if (settings.key) processMeeting(m.id);
+  autoProcess(m.id);
 };
 function guessMime(name){ const x = (name.split(".").pop() || "").toLowerCase(); return { m4a:"audio/mp4", mp4:"audio/mp4", mp3:"audio/mp3", wav:"audio/wav", aac:"audio/aac", webm:"audio/webm", ogg:"audio/ogg" }[x] || "audio/mp4"; }
 
@@ -247,10 +344,11 @@ function totalElapsed(){
   return rec.elapsedBefore + seg;
 }
 async function startRecording(){
-  const title = document.getElementById("iTitle").value.trim() || ("회의 " + fmtDate(Date.now()));
+  const typed = document.getElementById("iTitle").value.trim();
+  const title = typed || ("회의 " + fmtDate(Date.now()));
   const attendees = document.getElementById("iPeople").value.trim();
   rec.autoResumes = 0;
-  rec.meeting = { id: uid(), title, attendees, createdAt: Date.now(), duration: 0, segments: [], status: "recording", speakerNames: {} };
+  rec.meeting = { id: uid(), title, attendees, createdAt: Date.now(), duration: 0, segments: [], status: "recording", speakerNames: {}, titleAuto: !typed };
   rec.elapsedBefore = 0;
   try { await openSegment(); }
   catch(e){ alert("마이크를 쓸 수 없어요.\n아이폰 설정 > Safari > 마이크에서 허용해 주세요.\n(" + e.message + ")"); rec.active = false; return; }
@@ -368,7 +466,7 @@ async function stopRecording(goList){
   if (!m.segments.length) { await delM(m.id); toast("녹음된 내용이 없어요"); current = { view: "list" }; return render(); }
   m.status = "ready"; await putM(m);
   current = goList ? { view: "list" } : { view: "detail", arg: m.id }; render();
-  if (settings.key) processMeeting(m.id);
+  autoProcess(m.id);
 }
 document.addEventListener("visibilitychange", () => {
   if (rec.active) logRec(document.visibilityState === "visible" ? "앱으로 돌아옴" : "화면 꺼짐/다른 앱으로 이동");
@@ -500,6 +598,7 @@ async function processMeeting(id, onlySummary){
     }
     setProg("정리하는 중…");
     m.summary = await generate([{ text: summaryPrompt(m) }]);
+    if (m.titleAuto && m.summary && m.summary.title) m.title = String(m.summary.title).slice(0, 40);
     m.status = "done"; await putM(m);
     toast("정리가 끝났어요");
   } catch(e){
@@ -525,11 +624,11 @@ ${m.attendees ? `- 참석자 명단: ${m.attendees}. 대화 내용(호칭, 자�
 function speakerName(m, s){ return (m.speakerNames && m.speakerNames[s]) || s; }
 function transcriptText(m){ return (m.utterances || []).map(u => `${speakerName(m, u.speaker)} (${fmtTime(u.time)}): ${u.text}`).join("\n"); }
 function summaryPrompt(m){
-  return `아래는 한국어 회의 받아쓰기야. 회의 제목: ${m.title}${m.attendees ? " / 참석자: " + m.attendees : ""}
+  return `아래는 한국어 회의 받아쓰기야.${m.titleAuto ? "" : " 회의 제목: " + m.title}${m.attendees ? " / 참석자: " + m.attendees : ""}
 제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.
 ${settings.extra ? "추가 요청: " + settings.extra + "\n" : ""}
 다음 JSON 형식으로만 답해:
-{"summary":["핵심 내용을 3~7개 문장으로"],"decisions":["정해진 것. 없으면 빈 배열"],"todos":[{"task":"할 일","owner":"담당자(모르면 빈 문자열)","due":"기한(모르면 빈 문자열)"}],"numbers":["언급된 금액·수량·치수·날짜 등 숫자 정보. 없으면 빈 배열"]}
+{"title":"내용을 대표하는 짧은 제목 (20자 이내)","summary":["핵심 내용을 3~7개 문장으로"],"decisions":["정해진 것. 없으면 빈 배열"],"todos":[{"task":"할 일","owner":"담당자(모르면 빈 문자열)","due":"기한(모르면 빈 문자열)"}],"numbers":["언급된 금액·수량·치수·날짜 등 숫자 정보. 없으면 빈 배열"]}
 
 받아쓰기:
 ${transcriptText(m)}`;
@@ -543,6 +642,9 @@ async function renderDetail(id){
   const sp = [...new Set((m.utterances || []).map(u => u.speaker))];
   const s = m.summary || {};
   const arr = v => Array.isArray(v) ? v : (v ? [v] : []);
+  const onServer = !!(m.uploaded || m.remoteOnly);
+  const needUpload = serverOn() && !onServer && m.segments.length > 0;
+  const busy = working[id] || m.status === "server" || m.status === "uploading";
   let body = "";
   if (detailTab === "summary") {
     if (!m.summary) body = `<div class="empty">${m.status === "working" ? "정리 중이에요…" : "아직 정리 전이에요."}</div>`;
@@ -554,15 +656,18 @@ async function renderDetail(id){
   } else if (detailTab === "text") {
     body = m.utterances && m.utterances.length ? `
       ${sp.length ? `<p class="sub">이름을 누르면 바꿀 수 있어요. 바꾼 뒤 '다시 정리'를 누르면 정리에도 반영돼요.</p>` : ""}
-      <div class="card">${m.utterances.map(u => `<div class="utt"><button class="spk" data-s="${esc(u.speaker)}">${esc(speakerName(m, u.speaker))}</button><span class="time">${fmtTime(u.time)}</span><div>${esc(u.text)}</div></div>`).join("")}</div>`
+      ${m.segments.length ? `<p class="sub">시간을 누르면 그 부분부터 들을 수 있어요.</p><audio id="aJump" controls preload="none"></audio>` : ""}
+      <div class="card">${m.utterances.map(u => `<div class="utt"><button class="spk" data-s="${esc(u.speaker)}">${esc(speakerName(m, u.speaker))}</button>${m.segments.length ? `<button class="time tj" data-t="${u.time}" style="border:none;background:none;padding:0 0 0 6px;color:var(--accent)">${fmtTime(u.time)}</button>` : `<span class="time">${fmtTime(u.time)}</span>`}<div>${esc(u.text)}</div></div>`).join("")}</div>`
       : `<div class="empty">${m.status === "working" ? "받아쓰는 중이에요…" : "아직 받아쓰기 전이에요."}</div>`;
   } else {
-    body = `${m.log && m.log.length ? `<div class="card sub" style="white-space:pre-wrap">녹음 중 기록\n${esc(m.log.join("\n"))}</div>` : ""}<div class="card">${m.segments.map((g, i) => `<div class="sub">${m.segments.length > 1 ? `구간 ${i + 1} · ` : ""}${fmtTime(g.duration || 0)}</div><audio controls preload="none" data-i="${i}"></audio><button class="icon" data-dl="${i}">파일로 저장</button>`).join("")}</div>`;
+    if (!m.segments.length) body = `<div class="card sub">녹음 파일은 구글 드라이브 '회의노트' 폴더에 있어요.${(m.links || []).map((l, i) => `<br><a href="${esc(l)}" target="_blank" rel="noopener">녹음 ${i + 1} 열기</a>`).join("")}</div>`;
+    else body = `${m.log && m.log.length ? `<div class="card sub" style="white-space:pre-wrap">녹음 중 기록\n${esc(m.log.join("\n"))}</div>` : ""}<div class="card">${m.segments.map((g, i) => `<div class="sub">${m.segments.length > 1 ? `구간 ${i + 1} · ` : ""}${fmtTime(g.duration || 0)}</div><audio controls preload="none" data-i="${i}"></audio><button class="icon" data-dl="${i}">파일로 저장</button>`).join("")}</div>`;
   }
   $app.innerHTML = `
     <header><button class="icon" id="bBack">‹ 목록</button><h1 id="hTitle">${esc(m.title)}</h1><button class="icon" id="bRename">이름 바꾸기</button></header>
     <div class="sub" style="margin-bottom:10px">${fmtDate(m.createdAt)} · ${fmtTime(m.duration || 0)}${m.attendees ? " · " + esc(m.attendees) : ""}</div>
-    ${working[id] ? `<div class="progress" id="prog">${esc(progress[id] || "준비 중…")}</div><div class="notice">정리가 끝날 때까지 이 화면을 켜 두세요. 화면을 끄거나 다른 앱으로 넘어가면 멈췄다가, 돌아오면 이어서 해요.</div>` : ""}
+    ${working[id] ? `<div class="progress" id="prog">${esc(progress[id] || "준비 중…")}</div><div class="notice">${m.status === "uploading" ? "녹음을 올리는 몇 초 동안만 이 화면을 켜 두세요." : "정리가 끝날 때까지 이 화면을 켜 두세요. 화면을 끄거나 다른 앱으로 넘어가면 멈췄다가, 돌아오면 이어서 해요."}</div>` : ""}
+    ${!working[id] && m.status === "server" ? `<div class="progress">${esc(statusLabel(m))}…</div><div class="notice">구글에서 정리하고 있어요. 화면을 꺼도 되고, 끝난 뒤 앱을 열면 결과가 보여요.</div>` : ""}
     ${!working[id] && m.status === "error" ? `<div class="error">${esc(m.error)}</div>` : ""}
     ${!working[id] && m.status === "recording" ? `<div class="notice">녹음 도중 앱이 닫혀서 그때까지 녹음된 부분만 저장됐어요.</div>` : ""}
     <div class="tabs"><button data-t="summary" class="${detailTab === "summary" ? "on" : ""}">AI 정리</button><button data-t="text" class="${detailTab === "text" ? "on" : ""}">받아쓰기</button><button data-t="audio" class="${detailTab === "audio" ? "on" : ""}">녹음</button></div>
@@ -571,12 +676,12 @@ async function renderDetail(id){
       <button id="bCopy">복사</button><button id="bShare">공유</button>
     </div>
     <div class="row" style="margin-top:10px">
-      <button id="bRun" ${working[id] ? "disabled" : ""}>${m.utterances && m.utterances.length ? "다시 정리" : "받아쓰기 + 정리"}</button>
-      ${m.utterances && m.utterances.length ? `<button id="bRedo" ${working[id] ? "disabled" : ""}>다시 받아쓰기</button>` : ""}
+      <button id="bRun" ${busy ? "disabled" : ""}>${needUpload ? (m.status === "error" ? "다시 올리기" : "받아쓰기 + 정리") : (m.utterances && m.utterances.length ? "다시 정리" : "받아쓰기 + 정리")}</button>
+      ${m.utterances && m.utterances.length ? `<button id="bRedo" ${busy ? "disabled" : ""}>다시 받아쓰기</button>` : ""}
     </div>
     <button class="danger" id="bDel" style="width:100%;margin-top:24px">이 회의 삭제</button>`;
   document.getElementById("bBack").onclick = () => go("list");
-  document.getElementById("bRename").onclick = async () => { const t = prompt("회의 제목", m.title); if (t && t.trim()) { m.title = t.trim(); await putM(m); renderDetail(id); } };
+  document.getElementById("bRename").onclick = async () => { const t = prompt("회의 제목", m.title); if (t && t.trim()) { m.title = t.trim(); m.titleAuto = false; await putM(m); renderDetail(id); } };
   $app.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { detailTab = b.dataset.t; renderDetail(id); });
   $app.querySelectorAll(".spk").forEach(b => b.onclick = async () => {
     const old = b.dataset.s; const n = prompt(`'${speakerName(m, old)}'의 이름을 바꿔요 (이 사람이 말한 부분 전부 바뀌어요)`, speakerName(m, old));
@@ -584,7 +689,7 @@ async function renderDetail(id){
   });
   // 아이폰 Safari는 저장소에서 꺼낸 녹음을 바로 재생하지 못하는 경우가 있어서, 내용을 새로 복사해서 재생
   const fresh = [];
-  $app.querySelectorAll("audio").forEach(async a => {
+  $app.querySelectorAll("audio[data-i]").forEach(async a => {
     const i = +a.dataset.i, g = m.segments[i];
     const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
     try { fresh[i] = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ fresh[i] = g.blob; }
@@ -596,12 +701,46 @@ async function renderDetail(id){
     if (navigator.canShare && navigator.canShare({ files: [f] })) navigator.share({ files: [f] }).catch(() => {});
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
   });
+  // 받아쓰기 시간 누르면 그 부분부터 재생 (재생 준비를 미리 해 둬야 아이폰에서 바로 재생됨)
+  const aj = document.getElementById("aJump");
+  if (aj) {
+    const urls = [];
+    m.segments.forEach(async (g, i) => {
+      const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
+      let b; try { b = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ b = g.blob; }
+      urls[i] = URL.createObjectURL(b);
+      if (i === 0 && !aj.src) aj.src = urls[0];
+    });
+    let cur = 0;
+    $app.querySelectorAll(".tj").forEach(b => b.onclick = () => {
+      let t = +b.dataset.t, i = 0;
+      while (i < m.segments.length - 1 && t >= (m.segments[i].duration || 0)) { t -= m.segments[i].duration || 0; i++; }
+      if (!urls[i]) return toast("녹음을 준비하는 중이에요. 잠시 뒤 다시 눌러 주세요");
+      const seek = () => { try { aj.currentTime = Math.max(0, t - 1); } catch(e){} const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); };
+      if (cur !== i || !aj.src) { aj.src = urls[i]; cur = i; aj.addEventListener("loadedmetadata", seek, { once: true }); aj.load(); const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); }
+      else if (aj.readyState >= 1) seek();
+      else { aj.addEventListener("loadedmetadata", seek, { once: true }); const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); }
+    });
+  }
   document.getElementById("bCopy").onclick = () => copyText(exportText(m));
   document.getElementById("bShare").onclick = () => { const text = exportText(m); if (navigator.share) navigator.share({ title: m.title, text }).catch(() => {}); else copyText(text); };
-  document.getElementById("bRun").onclick = () => processMeeting(id, !!(m.utterances && m.utterances.length));
+  const hasText = !!(m.utterances && m.utterances.length);
+  document.getElementById("bRun").onclick = () => {
+    if (needUpload) return uploadToServer(id);
+    if (onServer) { if (!serverOn()) return alert("설정에서 처리 서버 주소와 비밀번호를 넣어 주세요."); return serverRetry(id, hasText); }
+    processMeeting(id, hasText);
+  };
   const redo = document.getElementById("bRedo");
-  if (redo) redo.onclick = () => { if (confirm("받아쓰기를 처음부터 다시 할까요? 바꾼 이름은 초기화돼요.")) { m.utterances = []; m.speakerNames = {}; putM(m).then(() => processMeeting(id)); } };
-  document.getElementById("bDel").onclick = async () => { if (confirm("이 회의를 삭제할까요? 녹음도 함께 지워지고 되돌릴 수 없어요.")) { await delM(id); go("list"); } };
+  if (redo) redo.onclick = () => {
+    if (!confirm("받아쓰기를 처음부터 다시 할까요? 바꾼 이름은 초기화돼요.")) return;
+    if (onServer && serverOn()) return serverRetry(id, false);
+    m.utterances = []; m.speakerNames = {}; putM(m).then(() => processMeeting(id));
+  };
+  document.getElementById("bDel").onclick = async () => {
+    if (!confirm(onServer ? "이 회의를 삭제할까요? 구글 드라이브에 올린 녹음도 함께 지워지고 되돌릴 수 없어요." : "이 회의를 삭제할까요? 녹음도 함께 지워지고 되돌릴 수 없어요.")) return;
+    if (onServer && serverOn()) { try { await api("delete", { id }); } catch(e){ if (!confirm("서버에서는 지우지 못했어요. 이 폰에서만 지울까요?\n(" + e.message + ")")) return; } }
+    await delM(id); go("list");
+  };
 }
 function exportText(m){
   const s = m.summary || {}; const arr = v => Array.isArray(v) ? v : (v ? [v] : []);
@@ -625,6 +764,12 @@ function renderSettings(){
     <div class="row"><input id="sKey" type="password" autocomplete="off" placeholder="AQ. 또는 AIza로 시작하는 키" value="${esc(settings.key)}" style="flex:3"><button id="bShow" style="flex:1">보기</button></div>
     <p class="sub">키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 무료로 받을 수 있어요. 키는 이 아이폰에만 저장돼요.</p>
     <button id="bTest" style="width:100%">키 확인하기</button>
+    <label>처리 서버 주소 (구글 Apps Script)</label>
+    <input id="sServer" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(settings.server)}">
+    <label>서버 비밀번호</label>
+    <input id="sToken" autocomplete="off" value="${esc(settings.token)}">
+    <p class="sub">서버를 넣으면 녹음을 올린 뒤 화면을 꺼도 구글에서 받아쓰기와 정리를 해요. 이때 위 Gemini 키는 없어도 돼요.</p>
+    <button id="bTestSrv" style="width:100%">서버 확인하기</button>
     <label>자주 쓰는 참석자 (쉼표로 구분)</label>
     <input id="sPeople" value="${esc(settings.people.join(", "))}" placeholder="예: 대표님, 나">
     <label>정리할 때 추가로 부탁할 것 (선택)</label>
@@ -640,6 +785,16 @@ function renderSettings(){
     settings.model = document.getElementById("sModel").value;
     settings.people = document.getElementById("sPeople").value.split(",").map(s => s.trim()).filter(Boolean);
     settings.extra = document.getElementById("sExtra").value.trim();
+    settings.server = document.getElementById("sServer").value;
+    settings.token = document.getElementById("sToken").value;
+  };
+  document.getElementById("bTestSrv").onclick = async () => {
+    save(); const b = document.getElementById("bTestSrv");
+    if (!serverOn()) return alert("서버 주소와 비밀번호를 둘 다 넣어 주세요.");
+    b.disabled = true; b.textContent = "확인 중…";
+    try { await api("ping"); b.textContent = "서버가 잘 작동해요 ✓"; syncServer(true); }
+    catch(e){ b.textContent = "서버 확인하기"; alert(e.message); }
+    b.disabled = false;
   };
   document.getElementById("bSave").onclick = () => { save(); toast("저장했어요"); go("list"); };
   document.getElementById("bTest").onclick = async () => {
@@ -655,8 +810,12 @@ function renderSettings(){
   try { await db(); }
   catch(e){ $app.innerHTML = `<div class="error">저장소를 열 수 없어요. Safari 개인정보 보호 모드(비공개 브라우징)를 끄고 다시 열어 주세요.</div>`; return; }
   // 이전에 '정리 중'에서 앱이 닫힌 회의는 다시 시도할 수 있게 상태를 되돌림
-  for (const m of await getAll()) if (m.status === "working") { m.status = "error"; m.error = "정리 도중 앱이 닫혔어요. '다시 정리'를 눌러 주세요."; await putM(m); }
+  for (const m of await getAll()) {
+    if (m.status === "working") { m.status = "error"; m.error = "정리 도중 앱이 닫혔어요. '다시 정리'를 눌러 주세요."; await putM(m); }
+    if (m.status === "uploading") { m.status = "error"; m.error = "녹음을 올리는 도중 앱이 닫혔어요. '다시 올리기'를 눌러 주세요."; await putM(m); }
+  }
   render();
+  syncServer(true);
 })();
 </script>
 </body>
