@@ -6,10 +6,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="회의노트">
+<meta name="apple-mobile-web-app-title" content="Echo">
 <meta name="theme-color" content="#ffffff">
 <link rel="apple-touch-icon" href="icon.png">
-<title>회의노트</title>
+<title>Echo</title>
 <style>
 :root{--bg:#f5f5f2;--card:#fff;--text:#1d1d1b;--sub:#6b6a66;--line:#e3e2dc;--accent:#2f6fde;--accent-bg:#e8f0fd;--red:#d64541;--red-bg:#fdecea;--green:#2e8b57;--amber:#b7791f;--amber-bg:#fdf3e1;--radius:12px}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#222220;--text:#f1f0ec;--sub:#a3a29c;--line:#3a3a37;--accent:#6ea0f5;--accent-bg:#1f2b42;--red:#f07a74;--red-bg:#3d2221;--green:#5cc28a;--amber:#e9b45a;--amber-bg:#3a2f1c}}
@@ -272,7 +272,7 @@ async function renderList(){
   const list = (await getAll()).sort((a, b) => b.createdAt - a.createdAt);
   const noKey = !settings.key && !serverOn();
   $app.innerHTML = `
-    <header><h1>회의노트</h1>
+    <header><h1>Echo</h1>
       <button class="icon" id="bImport">파일 가져오기</button>
       <button class="icon" id="bSet">설정</button></header>
     ${noKey ? `<div class="notice">처음이시면 <b>설정</b>에서 Gemini API 키를 먼저 넣어 주세요. 키가 없어도 녹음은 돼요.</div>` : ""}
