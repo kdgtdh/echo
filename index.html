@@ -69,6 +69,7 @@ a{color:var(--accent)}
 <body>
 <div class="wrap" id="app"></div>
 <div class="toast" id="toast"></div>
+<div id="dim" class="hidden" style="position:fixed;inset:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#3a3a3a;font-size:14px;text-align:center"><div id="dimTimer" style="font-size:28px;font-variant-numeric:tabular-nums">0:00</div><div style="margin-top:6px">녹음 중 · 화면을 누르면 돌아와요</div></div>
 <input type="file" id="filePick" accept="audio/*,video/mp4,.m4a,.mp3,.wav,.aac" class="hidden">
 <script>
 "use strict";
@@ -321,6 +322,14 @@ async function wakeOn(){
 }
 function wakeOff(){ try { rec.wake && rec.wake.release(); } catch(e){} rec.wake = null; keepAwakeVideo(false); }
 
+/* 녹음 중 화면을 검게 덮어 배터리·발열 줄이기 (웹앱은 실제 밝기를 못 바꿔서, 검은 화면으로 대신함) */
+let dimTimer = null;
+function setDim(on){ const d = document.getElementById("dim"); if (d) d.classList.toggle("hidden", !on); }
+function scheduleDim(sec){
+  clearTimeout(dimTimer);
+  dimTimer = setTimeout(() => { if (rec.active && !rec.interrupted && current.view === "record") setDim(true); }, (sec || 8) * 1000);
+}
+document.getElementById("dim").onclick = () => { setDim(false); scheduleDim(10); };
 function renderRecord(){
   if (!rec.active) {
     const people = settings.people;
@@ -380,7 +389,9 @@ async function openSegment(){
     t.onmute = () => logRec("마이크 일시 음소거"); t.onunmute = () => logRec("마이크 음소거 해제");
   });
   startRecorder(stream);
+  scheduleDim(4);
   clearInterval(rec.tick); rec.tick = setInterval(() => {
+    const dt = document.getElementById("dimTimer"); if (dt) dt.textContent = fmtTime(totalElapsed());
     const el = document.getElementById("tTimer"); if (el) el.textContent = fmtTime(totalElapsed());
     if (rec.running && !rec.interrupted && rec.segElapsed + (Date.now() - rec.lastResume) / 1000 >= SEGMENT_SEC) rotateSegment();
   }, 500);
@@ -442,6 +453,7 @@ function closeSegment(){
 }
 // 끊긴 원인을 화면에 남겨서 문제를 찾기 쉽게 함
 function logRec(msg){
+  if (/끊김/.test(msg)) setDim(false);
   if (!rec.meeting) return;
   rec.meeting.log = rec.meeting.log || [];
   rec.meeting.log.push(fmtTime(totalElapsed()) + " " + msg + (document.visibilityState === "hidden" ? " (화면 밖)" : ""));
@@ -476,7 +488,7 @@ function togglePause(){
 async function stopRecording(goList){
   clearInterval(rec.tick); clearInterval(rec.saveTimer);
   if (!rec.interrupted) await closeSegment();
-  rec.active = false; rec.interrupted = false; wakeOff();
+  rec.active = false; rec.interrupted = false; wakeOff(); clearTimeout(dimTimer); setDim(false);
   const m = rec.meeting; rec.meeting = null;
   m.duration = rec.elapsedBefore; rec.elapsedBefore = 0;
   if (!m.segments.length) { await delM(m.id); toast("녹음된 내용이 없어요"); current = { view: "list" }; return render(); }
