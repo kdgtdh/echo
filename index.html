@@ -7,23 +7,26 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Echo">
-<meta name="theme-color" content="#ffffff">
-<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#F6F4EE">
+<link rel="apple-touch-icon" href="icon.png?v=2">
+<link rel="icon" href="icon.png?v=2">
 <title>Echo</title>
 <style>
-:root{--bg:#f5f5f2;--card:#fff;--text:#1d1d1b;--sub:#6b6a66;--line:#e3e2dc;--accent:#2f6fde;--accent-bg:#e8f0fd;--red:#d64541;--red-bg:#fdecea;--green:#2e8b57;--amber:#b7791f;--amber-bg:#fdf3e1;--radius:12px}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#222220;--text:#f1f0ec;--sub:#a3a29c;--line:#3a3a37;--accent:#6ea0f5;--accent-bg:#1f2b42;--red:#f07a74;--red-bg:#3d2221;--green:#5cc28a;--amber:#e9b45a;--amber-bg:#3a2f1c}}
+:root{--bg:#F6F4EE;--card:#fff;--text:#14213D;--sub:#6E7891;--line:#E5E1D6;--navy:#14213D;--yellow:#FCA311;--link:#B87400;--accent:#14213D;--accent-bg:#E8EBF2;--red:#C8433E;--red-bg:#FBEBEA;--green:#2e8b57;--amber:#9A5F00;--amber-bg:#FCE9C4;--radius:12px;color-scheme:light}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-size:16px;line-height:1.55}
 body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 .wrap{max-width:640px;margin:0 auto;padding:12px 16px 120px}
 header{display:flex;align-items:center;gap:8px;padding:6px 0 12px}
-header h1{font-size:22px;font-weight:600;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header h1{font-size:22px;font-weight:700;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
 button:active{transform:scale(.98)}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary{background:var(--navy);border-color:var(--navy);color:var(--yellow);font-weight:600}
 button.danger{color:var(--red);border-color:var(--red)}
-button.icon{border:none;background:none;padding:8px;font-size:15px;color:var(--accent)}
+button.icon{border:none;background:none;padding:8px;font-size:15px;color:var(--link)}
+.logo{color:var(--navy);letter-spacing:2px}
+.logo b{color:var(--yellow)}
+input:focus,textarea:focus{outline:2px solid var(--yellow);outline-offset:-1px}
 button[disabled]{opacity:.5}
 input,textarea,select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
 textarea{min-height:80px;resize:vertical}
@@ -32,13 +35,13 @@ label{display:block;font-size:14px;color:var(--sub);margin:14px 0 6px}
 .item{display:block;width:100%;text-align:left;margin-bottom:8px}
 .item .t{font-weight:600}
 .sub{color:var(--sub);font-size:13px}
-.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:8px;background:var(--accent-bg);color:var(--accent);margin-left:6px;vertical-align:1px}
+.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:8px;background:var(--navy);color:var(--yellow);margin-left:6px;vertical-align:1px}
 .badge.warn{background:var(--amber-bg);color:var(--amber)}
 .badge.err{background:var(--red-bg);color:var(--red)}
 .empty{text-align:center;color:var(--sub);padding:48px 12px}
-.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom));width:72px;height:72px;border-radius:50%;background:var(--red);border:none;color:#fff;font-size:15px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom));width:72px;height:72px;border-radius:50%;background:var(--navy);border:3px solid var(--yellow);color:var(--yellow);font-size:15px;font-weight:700;box-shadow:0 4px 14px rgba(20,33,61,.25)}
 .fab:active{transform:translateX(-50%) scale(.96)}
-.timer{font-size:56px;font-weight:300;text-align:center;font-variant-numeric:tabular-nums;margin:28px 0 4px}
+.timer{font-size:56px;font-weight:300;color:var(--navy);text-align:center;font-variant-numeric:tabular-nums;margin:28px 0 4px}
 .recstate{text-align:center;color:var(--sub);margin-bottom:24px}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--red);margin-right:6px;animation:blink 1.2s infinite}
 @keyframes blink{50%{opacity:.2}}
@@ -48,21 +51,21 @@ label{display:block;font-size:14px;color:var(--sub);margin:14px 0 6px}
 .chip{font-size:14px;padding:6px 10px;border-radius:16px}
 .tabs{display:flex;gap:6px;margin:4px 0 12px}
 .tabs button{flex:1;padding:8px}
-.tabs button.on{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
+.tabs button.on{background:var(--navy);color:var(--yellow);border-color:var(--navy);font-weight:600}
 .utt{padding:8px 0;border-bottom:1px solid var(--line)}
 .utt:last-child{border-bottom:none}
 .spk{font-weight:600;color:var(--accent);background:none;border:none;padding:0;font-size:14px}
 .time{color:var(--sub);font-size:12px;margin-left:6px}
-.sec h3{font-size:15px;margin:0 0 6px}
+.sec h3{font-size:15px;margin:0 0 6px;padding-left:8px;border-left:3px solid var(--yellow)}
 .sec ul{margin:0;padding-left:20px}
 .sec li{margin:3px 0}
 .notice{background:var(--amber-bg);color:var(--amber);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:12px}
 .error{background:var(--red-bg);color:var(--red);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:12px;white-space:pre-wrap;word-break:break-all}
-.progress{color:var(--accent);font-size:14px;margin-bottom:12px}
+.progress{color:var(--amber);font-weight:600;font-size:14px;margin-bottom:12px}
 audio{width:100%;margin:6px 0}
-a{color:var(--accent)}
+a{color:var(--link)}
 .hidden{display:none!important}
-.toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:#333;color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;z-index:9;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:var(--navy);color:var(--yellow);padding:10px 16px;border-radius:20px;font-size:14px;z-index:9;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:.95}
 </style>
 </head>
@@ -272,7 +275,7 @@ async function renderList(){
   const list = (await getAll()).sort((a, b) => b.createdAt - a.createdAt);
   const noKey = !settings.key && !serverOn();
   $app.innerHTML = `
-    <header><h1>Echo</h1>
+    <header><h1 class="logo">ECHO</h1>
       <button class="icon" id="bImport">파일 가져오기</button>
       <button class="icon" id="bSet">설정</button></header>
     ${noKey ? `<div class="notice">처음이시면 <b>설정</b>에서 Gemini API 키를 먼저 넣어 주세요. 키가 없어도 녹음은 돼요.</div>` : ""}
@@ -709,7 +712,7 @@ async function renderDetail(id){
     body = m.utterances && m.utterances.length ? `
       ${sp.length ? `<p class="sub">이름을 누르면 바꿀 수 있어요. 바꾼 뒤 '다시 정리'를 누르면 정리에도 반영돼요.</p>` : ""}
       ${m.segments.length ? `<p class="sub">시간을 누르면 그 부분부터 들을 수 있어요.</p><audio id="aJump" controls preload="none"></audio>` : ""}
-      <div class="card">${m.utterances.map(u => `<div class="utt"><button class="spk" data-s="${esc(u.speaker)}">${esc(speakerName(m, u.speaker))}</button>${m.segments.length ? `<button class="time tj" data-t="${u.time}" style="border:none;background:none;padding:0 0 0 6px;color:var(--accent)">${fmtTime(u.time)}</button>` : `<span class="time">${fmtTime(u.time)}</span>`}<div>${/^\[통화\]/.test(u.text) ? `<span class="badge warn" style="margin:0 6px 0 0">통화</span><span style="opacity:.5">${esc(u.text.replace(/^\[통화\]\s*/, ""))}</span>` : esc(u.text)}</div></div>`).join("")}</div>`
+      <div class="card">${m.utterances.map(u => `<div class="utt"><button class="spk" data-s="${esc(u.speaker)}">${esc(speakerName(m, u.speaker))}</button>${m.segments.length ? `<button class="time tj" data-t="${u.time}" style="border:none;background:none;padding:0 0 0 6px;color:var(--link)">${fmtTime(u.time)}</button>` : `<span class="time">${fmtTime(u.time)}</span>`}<div>${/^\[통화\]/.test(u.text) ? `<span class="badge warn" style="margin:0 6px 0 0">통화</span><span style="opacity:.5">${esc(u.text.replace(/^\[통화\]\s*/, ""))}</span>` : esc(u.text)}</div></div>`).join("")}</div>`
       : `<div class="empty">${m.status === "working" ? "받아쓰는 중이에요…" : "아직 받아쓰기 전이에요."}</div>`;
   } else {
     if (!m.segments.length) body = `<div class="card sub">녹음 파일은 구글 드라이브 '회의노트' 폴더에 있어요.${(m.links || []).map((l, i) => `<br><a href="${esc(l)}" target="_blank" rel="noopener">녹음 ${i + 1} 열기</a>`).join("")}</div>`;
