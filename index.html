@@ -159,9 +159,22 @@ async function uploadToServer(id){
     m.status = "uploading"; m.error = ""; await putM(m); refresh(id);
     for (let i = 0; i < m.segments.length; i++) {
       const g = m.segments[i];
-      setProg(`녹음 올리는 중… (${i + 1}/${m.segments.length})`);
-      await api("upload", { id: m.id, title: m.titleAuto ? "" : m.title, titleAuto: !!m.titleAuto, attendees: m.attendees || "", createdAt: m.createdAt,
-        part: i, parts: m.segments.length, mime: geminiMime(g), duration: g.duration || 0, data: await blobToBase64(g.blob) });
+      m.sentParts = m.sentParts || [];
+      if (m.sentParts[i]) continue; // 이미 올린 조각은 건너뜀
+      setProg(`녹음 올리는 중… (${i + 1}/${m.segments.length}) 잠깐만 기다려 주세요`);
+      const body = { id: m.id, title: m.titleAuto ? "" : m.title, titleAuto: !!m.titleAuto, attendees: m.attendees || "", createdAt: m.createdAt,
+        part: i, parts: m.segments.length, mime: geminiMime(g), duration: g.duration || 0, data: await blobToBase64(g.blob) };
+      // 올리는 도중 화면이 꺼지거나 다른 앱으로 가서 끊기면, 앱으로 돌아왔을 때 자동으로 다시 올림
+      for (let tries = 0; ; tries++) {
+        const t0 = Date.now();
+        try { await api("upload", body); break; }
+        catch(e){
+          if (tries < 5 && (document.visibilityState === "hidden" || lastHiddenAt >= t0)) { setProg("앱으로 돌아오면 이어서 올려요…"); await waitVisible(); await new Promise(s => setTimeout(s, 800)); continue; }
+          if (tries < 2) { await new Promise(s => setTimeout(s, 3000)); continue; }
+          throw e;
+        }
+      }
+      m.sentParts[i] = true; await putM(m);
     }
     m.uploaded = true; m.status = "server"; m.server = { status: "queued" }; await putM(m);
     toast("올렸어요. 이제 화면을 꺼도 돼요");
