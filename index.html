@@ -5,43 +5,48 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Echo">
-<meta name="theme-color" content="#F6F4EE">
+<meta name="theme-color" content="#1B2130">
 <link rel="apple-touch-icon" href="icon.png?v=2">
 <link rel="icon" href="icon.png?v=2">
 <title>Echo</title>
 <style>
-:root{--bg:#F6F4EE;--card:#fff;--text:#14213D;--sub:#6E7891;--line:#E5E1D6;--navy:#14213D;--yellow:#FCA311;--link:#B87400;--accent:#14213D;--accent-bg:#E8EBF2;--red:#C8433E;--red-bg:#FBEBEA;--green:#2e8b57;--amber:#9A5F00;--amber-bg:#FCE9C4;--radius:12px;color-scheme:light}
+:root{--bg:#1B2130;--card:#252C3C;--text:#E9EBF0;--sub:#8E95A5;--line:#323A4C;--navy:#1B2130;--yellow:#FCA311;--link:#FCA311;--accent:#FCA311;--accent-bg:rgba(252,163,17,.15);--red:#F07A74;--red-bg:#3D2221;--green:#5cc28a;--amber:#F2B84B;--amber-bg:#3A2F1C;--radius:12px;color-scheme:dark}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-size:16px;line-height:1.55}
 body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 .wrap{max-width:640px;margin:0 auto;padding:12px 16px 120px}
 header{display:flex;align-items:center;gap:8px;padding:6px 0 12px}
+header button.icon{color:var(--yellow)}
+#topfill{position:fixed;left:0;right:0;top:0;height:env(safe-area-inset-top);background:var(--navy);z-index:40}
 header h1{font-size:22px;font-weight:700;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
 button:active{transform:scale(.98)}
-button.primary{background:var(--navy);border-color:var(--navy);color:var(--yellow);font-weight:600}
+button.primary{background:var(--yellow);border-color:var(--yellow);color:var(--navy);font-weight:700}
 button.danger{color:var(--red);border-color:var(--red)}
 button.icon{border:none;background:none;padding:8px;font-size:15px;color:var(--link)}
-.logo{color:var(--navy);letter-spacing:2px}
-.logo b{color:var(--yellow)}
+.logo{color:var(--yellow);letter-spacing:2px;font-weight:800}
 input:focus,textarea:focus{outline:2px solid var(--yellow);outline-offset:-1px}
 button[disabled]{opacity:.5}
 input,textarea,select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
 textarea{min-height:80px;resize:vertical}
 label{display:block;font-size:14px;color:var(--sub);margin:14px 0 6px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin-bottom:10px}
+.card{background:var(--card);border:1px solid transparent;border-radius:var(--radius);padding:14px 16px;margin-bottom:10px}
 .item{display:block;width:100%;text-align:left;margin-bottom:8px}
 .item .t{font-weight:600}
 .sub{color:var(--sub);font-size:13px}
-.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:8px;background:var(--navy);color:var(--yellow);margin-left:6px;vertical-align:1px}
+.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:8px;background:var(--accent-bg);color:var(--yellow);margin-left:6px;vertical-align:1px}
 .badge.warn{background:var(--amber-bg);color:var(--amber)}
 .badge.err{background:var(--red-bg);color:var(--red)}
 .empty{text-align:center;color:var(--sub);padding:48px 12px}
-.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom));width:72px;height:72px;border-radius:50%;background:var(--navy);border:3px solid var(--yellow);color:var(--yellow);font-size:15px;font-weight:700;box-shadow:0 4px 14px rgba(20,33,61,.25)}
+.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));width:110px;height:56px;overflow:visible;border-radius:50%;background:none;border:none;color:var(--yellow);font-size:15px;font-weight:700;box-shadow:none;display:flex;align-items:center;justify-content:center;padding:0}
 .fab:active{transform:translateX(-50%) scale(.96)}
-.timer{font-size:56px;font-weight:300;color:var(--navy);text-align:center;font-variant-numeric:tabular-nums;margin:28px 0 4px}
+.fab span{position:absolute;left:0;right:0;top:50%;margin-top:-.6em;text-align:center;font-family:Helvetica,Arial,sans-serif;font-weight:700;font-size:28px;line-height:1.2;letter-spacing:1.5px;color:var(--yellow);pointer-events:none}
+.fab .ring{animation:echoRing 5s ease-out infinite;opacity:0}
+@keyframes echoRing{0%{transform:scale(1);opacity:.5}65%{transform:scale(1.9);opacity:0}100%{transform:scale(1.9);opacity:0}}
+@media (prefers-reduced-motion:reduce){.fab .ring{animation:none}}
+.timer{font-size:56px;font-weight:300;color:var(--text);text-align:center;font-variant-numeric:tabular-nums;margin:28px 0 4px}
 .recstate{text-align:center;color:var(--sub);margin-bottom:24px}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--red);margin-right:6px;animation:blink 1.2s infinite}
 @keyframes blink{50%{opacity:.2}}
@@ -51,12 +56,12 @@ label{display:block;font-size:14px;color:var(--sub);margin:14px 0 6px}
 .chip{font-size:14px;padding:6px 10px;border-radius:16px}
 .tabs{display:flex;gap:6px;margin:4px 0 12px}
 .tabs button{flex:1;padding:8px}
-.tabs button.on{background:var(--navy);color:var(--yellow);border-color:var(--navy);font-weight:600}
+.tabs button.on{font-weight:700;border-bottom:3px solid var(--yellow)}
 .utt{padding:8px 0;border-bottom:1px solid var(--line)}
 .utt:last-child{border-bottom:none}
 .spk{font-weight:600;color:var(--accent);background:none;border:none;padding:0;font-size:14px}
 .time{color:var(--sub);font-size:12px;margin-left:6px}
-.sec h3{font-size:15px;margin:0 0 6px;padding-left:8px;border-left:3px solid var(--yellow)}
+.sec h3{font-size:15px;margin:0 0 6px}
 .sec ul{margin:0;padding-left:20px}
 .sec li{margin:3px 0}
 .notice{background:var(--amber-bg);color:var(--amber);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:12px}
@@ -65,12 +70,13 @@ label{display:block;font-size:14px;color:var(--sub);margin:14px 0 6px}
 audio{width:100%;margin:6px 0}
 a{color:var(--link)}
 .hidden{display:none!important}
-.toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:var(--navy);color:var(--yellow);padding:10px 16px;border-radius:20px;font-size:14px;z-index:9;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:var(--yellow);color:var(--navy);font-weight:600;padding:10px 16px;border-radius:20px;font-size:14px;z-index:9;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:.95}
 </style>
 </head>
 <body>
 <div class="wrap" id="app"></div>
+<div id="topfill"></div>
 <div class="toast" id="toast"></div>
 <div id="dim" class="hidden" style="position:fixed;inset:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#3a3a3a;font-size:14px;text-align:center"><div id="dimTimer" style="font-size:28px;font-variant-numeric:tabular-nums">0:00</div><div style="margin-top:6px">녹음 중 · 화면을 누르면 돌아와요</div></div>
 <input type="file" id="filePick" accept="audio/*,video/mp4,.m4a,.mp3,.wav,.aac" class="hidden">
@@ -285,7 +291,7 @@ async function renderList(){
         <div class="sub">${fmtDate(m.createdAt)} · ${fmtTime(m.duration || 0)}
           <span class="badge ${m.status === "error" ? "err" : (m.status === "done" ? "" : "warn")}">${statusLabel(m)}</span></div>
       </button>`).join("") : `<div class="empty">아직 회의가 없어요.<br>아래 빨간 버튼을 눌러 녹음을 시작하세요.</div>`}
-    <button class="fab" id="bRec">녹음</button>`;
+    <button class="fab" id="bRec" aria-label="녹음 시작"><span class="ring">ECHO</span><span class="core">ECHO</span></button>`;
   $app.querySelectorAll(".item").forEach(b => b.onclick = () => go("detail", b.dataset.id));
   document.getElementById("bRec").onclick = () => go("record");
   document.getElementById("bSet").onclick = () => go("settings");
