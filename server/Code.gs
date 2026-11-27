@@ -40,6 +40,8 @@ function doPost(e) {
       case 'get': return out_(get_(req.id));
       case 'retry': return out_(retry_(req));
       case 'delete': return out_(delete_(req.id));
+      // 앱이 보낸 지시문을 Gemini에 그대로 전달 (질문하기 등 — 앞으로 AI 기능을 더해도 서버는 안 고쳐도 됨)
+      case 'ai': return out_({ ok: true, result: gemini_([{ text: String(req.prompt || '') }]) });
     }
     return out_({ ok: false, error: '알 수 없는 요청이에요.' });
   } catch (err) {
@@ -96,6 +98,8 @@ function retry_(r) {
   applyTemplates_(job, r);
   if (r.title) { job.title = String(r.title); job.titleAuto = false; }
   if (job.parts.filter(Boolean).length < job.expectedParts) return { ok: false, error: '녹음 파일이 다 올라오지 않았어요. 앱에서 다시 올려 주세요.' };
+  // 앱에서 받아쓰기를 고쳤으면 고친 내용으로 다시 정리
+  if (Array.isArray(r.utterances) && r.utterances.length) job.utterances = r.utterances.map(u => ({ speaker: String(u.speaker || ''), time: Number(u.time) || 0, text: String(u.text || '') }));
   const onlySummary = r.onlySummary && job.utterances && job.utterances.length;
   Object.assign(job, { status: onlySummary ? 'summarizing' : 'queued', step: 0, error: '', attempts: 0, notBefore: 0 });
   if (!onlySummary) { job.utterances = []; job.summary = null; }
