@@ -76,7 +76,8 @@ a{color:var(--accent)}
 const API_BASE = "https://generativelanguage.googleapis.com";
 const INLINE_LIMIT = 12 * 1024 * 1024; // 이보다 큰 파일은 Files API로 업로드
 const DEFAULT_MODEL = "gemini-flash-latest";
-const SEGMENT_SEC = 20 * 60; // 이 시간마다 녹음을 자동으로 나눠 저장
+const SEGMENT_SEC = 20 * 60;
+const DEFAULT_VOCAB = "반응기, 교반기, 저장탱크, 건조기, 제국기, 호이스트크레인, 리본혼합기, 컨베이어, 열교환기, 압력용기, 진공펌프, 기어펌프, 원심펌프, 블로워, 집진기, 스크러버, 사일로, 호퍼, 피더, 스크류컨베이어, 플랜지, 노즐, 맨홀, 자켓, 코일, 임펠러, 패들, 앵커, 배플, 감속기, 기어드모터, 샤프트, 커플링, 베어링, 메카니컬씰, 그랜드패킹, 가스켓, 오링, 볼트, 너트, 와셔, 앵커볼트, 레벨게이지, 사이트글라스, 안전밸브, 체크밸브, 볼밸브, 게이트밸브, 버터플라이밸브, 솔레노이드밸브, 엘보, 티, 레듀샤, 니플, 소켓, 유니온, 헤룰, 클램프, 보온, 단열, 서포트, 레그, 스커트, 브라켓, 경판, 동체, 쉘, 튜브시트, SUS304, SUS316, SUS316L, SS400, 탄소강, 스테인리스, 알루미늄, 두께(T), 파이(Ø), 외경, 내경, 공차, 평탄도, 진원도, 사양서, 도면, 승인도, 제작도, 견적서, 발주서, 납기, 검수, 출하, 시운전, 하자보수, 레이저 절단, 플라즈마 절단, 절곡, 성형, 롤링, 빠우, 버핑, 연마, 경면, 헤어라인, 산세, 부동태, 도장, 분체도장, 용접, 티그용접, 미그용접, 알곤용접, 가접, 비드, 사상, 그라인딩, 조립, 가공, 선반, 밀링, 머시닝센터, 탭, 드릴링, 비파괴검사, 수압시험, 기밀시험, 침투탐상, 방사선투과, 용접사, 지그, 인버터, VFD, 모터, 마력(HP), kW, RPM, 3상, 단상, 220V, 380V, 440V, 전류, 전압, 차단기, 누전차단기, 마그네트, 전자접촉기, 계전기, 릴레이, 타이머, PLC, HMI, 터치패널, 센서, 근접센서, 리미트스위치, 레벨센서, 압력센서, 온도센서, 열전대, RTD, 로드셀, 판넬, 제어반, 분전반, MCC, 배선, 접지, 케이블, 트레이, 결선, 시퀀스, 인터록, 비상정지, 경동글로벌텍, 강명유니버스"; // 이 시간마다 녹음을 자동으로 나눠 저장
 const $app = document.getElementById("app");
 
 const settings = {
@@ -90,6 +91,8 @@ const settings = {
   set server(v){ localStorage.setItem("mn_server", v.trim()); },
   get token(){ return localStorage.getItem("mn_token") || ""; },
   set token(v){ localStorage.setItem("mn_token", v.trim()); },
+  get vocab(){ const v = localStorage.getItem("mn_vocab"); return v === null ? DEFAULT_VOCAB : v; },
+  set vocab(v){ localStorage.setItem("mn_vocab", v.trim()); },
   get extra(){ return localStorage.getItem("mn_extra") || ""; },
   set extra(v){ localStorage.setItem("mn_extra", v); }
 };
@@ -163,7 +166,7 @@ async function uploadToServer(id){
       if (m.sentParts[i]) continue; // 이미 올린 조각은 건너뜀
       setProg(`녹음 올리는 중… (${i + 1}/${m.segments.length}) 잠깐만 기다려 주세요`);
       const body = { id: m.id, title: m.titleAuto ? "" : m.title, titleAuto: !!m.titleAuto, attendees: m.attendees || "", createdAt: m.createdAt,
-        part: i, parts: m.segments.length, mime: geminiMime(g), duration: g.duration || 0, data: await blobToBase64(g.blob) };
+        part: i, parts: m.segments.length, mime: geminiMime(g), duration: g.duration || 0, tplT: tplTranscribe(), tplS: tplSummary(), data: await blobToBase64(g.blob) };
       // 올리는 도중 화면이 꺼지거나 다른 앱으로 가서 끊기면, 앱으로 돌아왔을 때 자동으로 다시 올림
       for (let tries = 0; ; tries++) {
         const t0 = Date.now();
@@ -190,7 +193,7 @@ async function uploadToServer(id){
 async function serverRetry(id, onlySummary){
   const m = await getM(id);
   try {
-    await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {} });
+    await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {}, tplT: tplTranscribe(), tplS: tplSummary() });
     if (!onlySummary) { m.utterances = []; m.speakerNames = {}; m.summary = null; }
     m.status = "server"; m.error = ""; m.server = { status: onlySummary ? "summarizing" : "queued" }; await putM(m);
     toast("구글에서 다시 정리해요. 화면을 꺼도 돼요"); startPolling();
@@ -386,7 +389,7 @@ async function openSegment(){
 }
 function startRecorder(stream){
   const mime = pickMime();
-  const opts = { audioBitsPerSecond: 32000 }; if (mime) opts.mimeType = mime;
+  const opts = { audioBitsPerSecond: 64000 }; // 음질을 높여 받아쓰기 정확도 향상 if (mime) opts.mimeType = mime;
   let r; try { r = new MediaRecorder(stream, opts); } catch(e){ r = new MediaRecorder(stream); }
   rec.recorder = r; rec.chunks = []; rec.segElapsed = 0;
   r.ondataavailable = ev => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
@@ -623,29 +626,44 @@ async function processMeeting(id, onlySummary){
     else if (current.view === "list") renderList();
   }
 }
-function transcribePrompt(m, known){
-  return `이 녹음은 한국어 회의(또는 통화)야. 들리는 말을 빠짐없이 그대로 받아적어 줘.
+/* 받아쓰기·정리 지시문 — 서버에도 이걸 보내서 같은 지시문으로 처리함 (앞으로 지시문은 앱만 고치면 됨) */
+function fillTpl(tpl, v){
+  return tpl.replace(/\{\{#(\w+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (m, k, body) => v[k] ? body : "")
+    .replace(/\{\{(\w+)\}\}/g, (m, k) => v[k] != null ? String(v[k]) : "");
+}
+function tplTranscribe(){
+  return fillTpl(`이 녹음은 한국어 회의(또는 통화)야. 들리는 말을 빠짐없이 그대로 받아적어 줘.
 규칙:
 - 말하는 사람을 목소리로 구분해서 나눠 줘. 이름을 모르면 "참석자1", "참석자2" 처럼 적어.
-${m.attendees ? `- 참석자 명단: ${m.attendees}. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.\n` : ""}${known.length ? `- 앞 구간에서 쓴 화자 이름: ${known.join(", ")}. 같은 사람이면 같은 이름을 그대로 써.\n` : ""}- 요약하거나 고치지 말고 들리는 대로 적어. "음", "어" 같은 군말만 빼.
-- 잘 안 들리는 부분은 [안 들림]으로 적어.
-- time 은 그 말이 시작된 시점(녹음 시작 기준, "분:초").
+- 제조업(설비 제작, 기계, 전기, 배관, 용접, 가공) 현장의 업무 대화야. 전문 용어, 규격, 숫자(치수·수량·전압·금액)는 특히 정확하게 적어.
+{{#vocab}}- 자주 나오는 단어야. 비슷하게 들리면 이 철자 그대로 적어: {{vocab}}
+{{/vocab}}- 사투리나 억양이 센 말도 뜻을 살려 정확한 단어로 적어. 사투리 단어는 그대로 적되, 뜻이 헷갈릴 수 있으면 바로 뒤 괄호에 표준어를 붙여(예: 정구지(부추)).
+- 발음이 뭉개지거나 빠른 말은 앞뒤 문맥과 위 용어를 보고 가장 그럴듯한 단어로 적고, 확실하지 않은 단어 뒤에는 (?)를 붙여.
+- 기계 소리, 공구 소리, 에어컨·환기 소리, 차 소리, 키보드·종이 소리 같은 배경 소음은 무시하고 사람 말소리만 적어. 멀리서 들리는 남의 대화도 적지 마.
+`, { vocab: settings.vocab }) + `{{#attendees}}- 참석자 명단: {{attendees}}. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.
+{{/attendees}}{{#known}}- 앞 구간에서 쓴 화자 이름: {{known}}. 같은 사람이면 같은 이름을 그대로 써.
+{{/known}}- 요약하거나 고치지 말고 들리는 대로 적어. "음", "어" 같은 군말만 빼.
+- 정말 알아들을 수 없는 부분만 [안 들림]으로 적어.
+- time 은 그 말이 시작된 시점(이 녹음 시작 기준, "분:초").
 - 사람이 바뀔 때마다 새 항목으로 나눠.
 다음 JSON 형식으로만 답해:
 {"utterances":[{"speaker":"참석자1","time":"0:05","text":"..."}]}`;
 }
-function speakerName(m, s){ return (m.speakerNames && m.speakerNames[s]) || s; }
-function transcriptText(m){ return (m.utterances || []).map(u => `${speakerName(m, u.speaker)} (${fmtTime(u.time)}): ${u.text}`).join("\n"); }
-function summaryPrompt(m){
-  return `아래는 한국어 회의 받아쓰기야.${m.titleAuto ? "" : " 회의 제목: " + m.title}${m.attendees ? " / 참석자: " + m.attendees : ""}
+function tplSummary(){
+  return fillTpl(`아래는 한국어 회의 받아쓰기야.`, {}) + `{{#title}} 회의 제목: {{title}}{{/title}}{{#attendees}} / 참석자: {{attendees}}{{/attendees}}
 제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.
-${settings.extra ? "추가 요청: " + settings.extra + "\n" : ""}
-다음 JSON 형식으로만 답해:
+` + fillTpl(`{{#vocab}}업계 용어와 회사 이름은 이 철자를 써: {{vocab}}
+{{/vocab}}{{#extra}}추가 요청: {{extra}}
+{{/extra}}`, { vocab: settings.vocab, extra: settings.extra }) + `다음 JSON 형식으로만 답해:
 {"title":"내용을 대표하는 짧은 제목 (20자 이내)","summary":["핵심 내용을 3~7개 문장으로"],"decisions":["정해진 것. 없으면 빈 배열"],"todos":[{"task":"할 일","owner":"담당자(모르면 빈 문자열)","due":"기한(모르면 빈 문자열)"}],"numbers":["언급된 금액·수량·치수·날짜 등 숫자 정보. 없으면 빈 배열"]}
 
 받아쓰기:
-${transcriptText(m)}`;
+{{transcript}}`;
 }
+function transcribePrompt(m, known){ return fillTpl(tplTranscribe(), { attendees: m.attendees || "", known: known.join(", ") }); }
+function speakerName(m, s){ return (m.speakerNames && m.speakerNames[s]) || s; }
+function transcriptText(m){ return (m.utterances || []).map(u => `${speakerName(m, u.speaker)} (${fmtTime(u.time)}): ${u.text}`).join("\n"); }
+function summaryPrompt(m){ return fillTpl(tplSummary(), { title: m.titleAuto ? "" : m.title, attendees: m.attendees || "", transcript: transcriptText(m) }); }
 
 /* ===== 3. 회의 결과 ===== */
 let detailTab = "summary";
@@ -785,6 +803,9 @@ function renderSettings(){
     <button id="bTestSrv" style="width:100%">서버 확인하기</button>
     <label>자주 쓰는 참석자 (쉼표로 구분)</label>
     <input id="sPeople" value="${esc(settings.people.join(", "))}" placeholder="예: 대표님, 나">
+    <label>자주 나오는 단어 (업계 용어·회사·사람 이름, 쉼표로 구분)</label>
+    <textarea id="sVocab" style="min-height:110px">${esc(settings.vocab)}</textarea>
+    <p class="sub">받아쓸 때 이 단어들은 이 철자대로 적어요.</p>
     <label>정리할 때 추가로 부탁할 것 (선택)</label>
     <textarea id="sExtra" placeholder="예: 거래처 이름과 납기는 꼭 따로 적어 줘">${esc(settings.extra)}</textarea>
     <label>AI 모델 이름 (보통 그대로 두세요)</label>
@@ -798,6 +819,7 @@ function renderSettings(){
     settings.model = document.getElementById("sModel").value;
     settings.people = document.getElementById("sPeople").value.split(",").map(s => s.trim()).filter(Boolean);
     settings.extra = document.getElementById("sExtra").value.trim();
+    settings.vocab = document.getElementById("sVocab").value;
     settings.server = document.getElementById("sServer").value;
     settings.token = document.getElementById("sToken").value;
   };

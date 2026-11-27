@@ -68,6 +68,7 @@ function upload_(r) {
   if (r.source === 'shortcut') job.titleAuto = true;
   if (!job.title) { job.title = '회의 ' + Utilities.formatDate(new Date(job.createdAt), 'Asia/Seoul', 'M/d HH:mm'); job.titleAuto = true; }
   if (r.attendees) job.attendees = String(r.attendees);
+  applyTemplates_(job, r);
   const old = job.parts[part];
   if (old && old.fileId) { try { DriveApp.getFileById(old.fileId).setTrashed(true); } catch (e) {} }
   job.expectedParts = parts;
@@ -92,6 +93,7 @@ function retry_(r) {
   const job = readJob_(r.id);
   if (!job) return { ok: false, error: '서버에 이 회의가 없어요.' };
   if (r.speakerNames) job.speakerNames = r.speakerNames;
+  applyTemplates_(job, r);
   if (r.title) { job.title = String(r.title); job.titleAuto = false; }
   if (job.parts.filter(Boolean).length < job.expectedParts) return { ok: false, error: '녹음 파일이 다 올라오지 않았어요. 앱에서 다시 올려 주세요.' };
   const onlySummary = r.onlySummary && job.utterances && job.utterances.length;
@@ -254,7 +256,20 @@ function parseJson_(text) {
 }
 
 /* ===== 프롬프트 ===== */
+// 받아쓰기·정리 지시문은 앱이 보내 줌 → 앞으로 지시문을 바꿀 때 서버 코드는 안 고쳐도 됨
+// (단축어로 올린 파일은 앱이 마지막으로 보낸 지시문을 씀)
+function applyTemplates_(job, r) {
+  if (r.tplT) { job.tplT = String(r.tplT); try { P.setProperty('TPL_T', job.tplT); } catch (e) {} }
+  if (r.tplS) { job.tplS = String(r.tplS); try { P.setProperty('TPL_S', job.tplS); } catch (e) {} }
+  if (!job.tplT) job.tplT = P.getProperty('TPL_T') || '';
+  if (!job.tplS) job.tplS = P.getProperty('TPL_S') || '';
+}
+function render_(tpl, v) {
+  return tpl.replace(/\{\{#(\w+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (m, k, body) => v[k] ? body : '')
+    .replace(/\{\{(\w+)\}\}/g, (m, k) => v[k] != null ? String(v[k]) : '');
+}
 function transcribePrompt_(job, known) {
+  if (job.tplT) return render_(job.tplT, { attendees: job.attendees || '', known: known.join(', ') });
   return '이 녹음은 한국어 회의(또는 통화)야. 들리는 말을 빠짐없이 그대로 받아적어 줘.\n규칙:\n' +
     '- 말하는 사람을 목소리로 구분해서 나눠 줘. 이름을 모르면 "참석자1", "참석자2" 처럼 적어.\n' +
     (job.attendees ? '- 참석자 명단: ' + job.attendees + '. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.\n' : '') +
@@ -266,6 +281,7 @@ function transcribePrompt_(job, known) {
 function summaryPrompt_(job) {
   const names = job.speakerNames || {};
   const tr = job.utterances.map(u => (names[u.speaker] || u.speaker) + ' (' + fmtTime_(u.time) + '): ' + u.text).join('\n');
+  if (job.tplS) return render_(job.tplS, { title: job.titleAuto ? '' : job.title, attendees: job.attendees || '', transcript: tr });
   return '아래는 한국어 회의 받아쓰기야.' + (job.titleAuto ? '' : ' 회의 제목: ' + job.title) + (job.attendees ? ' / 참석자: ' + job.attendees : '') + '\n' +
     '제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.\n' +
     '다음 JSON 형식으로만 답해:\n' +
