@@ -141,6 +141,13 @@ function blobDuration(blob){
 }
 const STATUS = { recording:"녹음 중단됨", ready:"정리 대기", working:"정리 중", uploading:"올리는 중", done:"정리 완료", error:"오류" };
 const SERVER_STATUS = { receiving:"올리는 중", queued:"정리 대기", transcribing:"받아쓰는 중", summarizing:"정리하는 중", done:"정리 완료", error:"오류" };
+// 구글이 처리를 거부했을 때 이유를 알기 쉽게 바꿔 보여 줌
+function explainError(msg){
+  msg = String(msg || "");
+  if (/\((OTHER|PROHIBITED_CONTENT|BLOCKLIST|SAFETY|RECITATION)\)/.test(msg) || /RECITATION/.test(msg))
+    return "구글이 이 녹음 처리를 거부했어요. 음악, 유튜브, TV, 라디오처럼 저작권이 있는 소리가 섞여 있으면 이렇게 될 수 있어요. 실제 대화만 녹음해서 다시 해 보세요.";
+  return msg;
+}
 function statusLabel(m){ return m.status === "server" ? (SERVER_STATUS[(m.server && m.server.status) || "queued"] || "정리 중") : (STATUS[m.status] || ""); }
 
 /* ===== 처리 서버 (구글 Apps Script) — 화면을 꺼도 구글 쪽에서 받아쓰기·정리 ===== */
@@ -713,7 +720,7 @@ async function renderDetail(id){
     <div class="sub" style="margin-bottom:10px">${fmtDate(m.createdAt)} · ${fmtTime(m.duration || 0)}${m.attendees ? " · " + esc(m.attendees) : ""}</div>
     ${working[id] ? `<div class="progress" id="prog">${esc(progress[id] || "준비 중…")}</div><div class="notice">${m.status === "uploading" ? "녹음을 올리는 몇 초 동안만 이 화면을 켜 두세요." : "정리가 끝날 때까지 이 화면을 켜 두세요. 화면을 끄거나 다른 앱으로 넘어가면 멈췄다가, 돌아오면 이어서 해요."}</div>` : ""}
     ${!working[id] && m.status === "server" ? `<div class="progress">${esc(statusLabel(m))}…</div><div class="notice">구글에서 정리하고 있어요. 화면을 꺼도 되고, 끝난 뒤 앱을 열면 결과가 보여요.</div>` : ""}
-    ${!working[id] && m.status === "error" ? `<div class="error">${esc(m.error)}</div>` : ""}
+    ${!working[id] && m.status === "error" ? `<div class="error">${esc(explainError(m.error))}</div>` : ""}
     ${!working[id] && m.status === "recording" ? `<div class="notice">녹음 도중 앱이 닫혀서 그때까지 녹음된 부분만 저장됐어요.</div>` : ""}
     <div class="tabs"><button data-t="summary" class="${detailTab === "summary" ? "on" : ""}">AI 정리</button><button data-t="text" class="${detailTab === "text" ? "on" : ""}">받아쓰기</button><button data-t="audio" class="${detailTab === "audio" ? "on" : ""}">녹음</button></div>
     ${body}
