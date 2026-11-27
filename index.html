@@ -644,6 +644,7 @@ function tplTranscribe(){
 {{/attendees}}{{#known}}- 앞 구간에서 쓴 화자 이름: {{known}}. 같은 사람이면 같은 이름을 그대로 써.
 {{/known}}- 요약하거나 고치지 말고 들리는 대로 적어. "음", "어" 같은 군말만 빼.
 - 정말 알아들을 수 없는 부분만 [안 들림]으로 적어.
+- 회의 도중 누군가 전화를 받아서 회의와 상관없는 통화를 하는 부분은 빼지 말고 그대로 적되, 그 항목 text 맨 앞에 "[통화] "를 붙여. 회의 내용을 확인하려고 건 통화(예: 회의 중 거래처에 납기 확인)는 붙이지 마.
 - time 은 그 말이 시작된 시점(이 녹음 시작 기준, "분:초").
 - 사람이 바뀔 때마다 새 항목으로 나눠.
 다음 JSON 형식으로만 답해:
@@ -652,6 +653,7 @@ function tplTranscribe(){
 function tplSummary(){
   return fillTpl(`아래는 한국어 회의 받아쓰기야.`, {}) + `{{#title}} 회의 제목: {{title}}{{/title}}{{#attendees}} / 참석자: {{attendees}}{{/attendees}}
 제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.
+"[통화]"로 시작하는 줄은 회의와 상관없는 전화 통화라서 요약·결정사항·할 일·숫자 정보에 넣지 마.
 ` + fillTpl(`{{#vocab}}업계 용어와 회사 이름은 이 철자를 써: {{vocab}}
 {{/vocab}}{{#extra}}추가 요청: {{extra}}
 {{/extra}}`, { vocab: settings.vocab, extra: settings.extra }) + `다음 JSON 형식으로만 답해:
@@ -688,7 +690,7 @@ async function renderDetail(id){
     body = m.utterances && m.utterances.length ? `
       ${sp.length ? `<p class="sub">이름을 누르면 바꿀 수 있어요. 바꾼 뒤 '다시 정리'를 누르면 정리에도 반영돼요.</p>` : ""}
       ${m.segments.length ? `<p class="sub">시간을 누르면 그 부분부터 들을 수 있어요.</p><audio id="aJump" controls preload="none"></audio>` : ""}
-      <div class="card">${m.utterances.map(u => `<div class="utt"><button class="spk" data-s="${esc(u.speaker)}">${esc(speakerName(m, u.speaker))}</button>${m.segments.length ? `<button class="time tj" data-t="${u.time}" style="border:none;background:none;padding:0 0 0 6px;color:var(--accent)">${fmtTime(u.time)}</button>` : `<span class="time">${fmtTime(u.time)}</span>`}<div>${esc(u.text)}</div></div>`).join("")}</div>`
+      <div class="card">${m.utterances.map(u => `<div class="utt"><button class="spk" data-s="${esc(u.speaker)}">${esc(speakerName(m, u.speaker))}</button>${m.segments.length ? `<button class="time tj" data-t="${u.time}" style="border:none;background:none;padding:0 0 0 6px;color:var(--accent)">${fmtTime(u.time)}</button>` : `<span class="time">${fmtTime(u.time)}</span>`}<div>${/^\[통화\]/.test(u.text) ? `<span class="badge warn" style="margin:0 6px 0 0">통화</span><span style="opacity:.5">${esc(u.text.replace(/^\[통화\]\s*/, ""))}</span>` : esc(u.text)}</div></div>`).join("")}</div>`
       : `<div class="empty">${m.status === "working" ? "받아쓰는 중이에요…" : "아직 받아쓰기 전이에요."}</div>`;
   } else {
     if (!m.segments.length) body = `<div class="card sub">녹음 파일은 구글 드라이브 '회의노트' 폴더에 있어요.${(m.links || []).map((l, i) => `<br><a href="${esc(l)}" target="_blank" rel="noopener">녹음 ${i + 1} 열기</a>`).join("")}</div>`;
