@@ -99,6 +99,7 @@ const API_BASE = "https://generativelanguage.googleapis.com";
 const INLINE_LIMIT = 12 * 1024 * 1024; // 이보다 큰 파일은 Files API로 업로드
 const DEFAULT_MODEL = "gemini-flash-latest";
 const SEGMENT_SEC = 20 * 60;
+const DEFAULT_SLANG = "메다=미터, 미리=밀리미터, 센치=센티미터, 키로=킬로, 헤베=제곱미터, 루베=세제곱미터, 파이=지름, 아루=반지름(R), 데파=테이퍼, 구배=기울기, 고바이=경사, 하바=폭, 다테=세로, 요꼬=가로, 나나메=사선, 니꾸=살두께, 아다마=머리, 기리=드릴, 기리코=절삭칩, 시아게=마무리 가공, 나라시=고르기, 빠우=광택 연마, 뻬빠=사포, 야스리=줄, 다이스=수나사 가공, 바이트=절삭 공구, 센타=센터, 가다=틀, 가다와꾸=형틀, 와꾸=틀, 시보리=스피닝 성형, 가시메=코킹, 가네=직각, 사시가네=곱자, 스미=먹줄, 스미다시=먹매김, 마끼=감기, 마끼자=줄자, 야끼=열처리, 야끼이레=담금질, 야끼모도시=뜨임, 이모노=주물, 멕기=도금, 사비=녹, 사비도메=녹막이, 뼁끼=페인트, 신나=시너, 빠데=퍼티, 헤라=주걱, 함마=망치, 오함마=큰 망치, 빠루=쇠지레, 스빠나=스패너, 몽키=멍키스패너, 뻰찌=펜치, 니빠=니퍼, 도라이바=드라이버, 드라이바=드라이버, 고데=흙손, 시노=결속 꼬챙이, 반생=결속선, 하리가네=철사, 데스타=테스터, 와샤=와셔, 빠킹=패킹, 보루도=볼트, 나또=너트, 사라볼트=접시머리 볼트, 앙카=앵커, 후랜지=플랜지, 후렌지=플랜지, 빠이프=파이프, 도꾸리=엘보, 니뿌루=니플, 레듀샤=리듀서, 찬넬=채널, 가꾸=각관, 가꾸목=각목, 다루끼=각재, 오비끼=멍에, 모다=모터, 기아=기어, 기아박스=감속기, 베아링=베어링, 샤후트=샤프트, 아시바=비계, 데스리=난간, 우마=받침틀, 다이=작업대, 구루마=손수레, 구레인=크레인, 호크=포크, 파렛트=팔레트, 하꼬=상자, 덴조=천장, 유카=바닥, 가베=벽, 하리=보, 메지=줄눈, 오사마리=마감, 마도메=마무리 정리, 브레카=차단기, 누전브레카=누전차단기, 마그네트=전자접촉기, 아스=접지, 쇼트=합선, 스위찌=스위치, 덴기=전기, 밧데리=배터리, 시마이=마무리, 단도리=준비, 겐또=어림, 와리=나누기, 쇼부=흥정, 야리끼리=일괄 도급, 우께도리=도급, 데나오시=재시공, 데마찌=대기, 노가다=막일, 함바=현장 식당, 간조=품삯 계산, 오야=책임자, 오야지=책임자, 데모도=조수, 시다=보조, 곤조=근성, 기스=흠집, 데꼬보꼬=울퉁불퉁, 이빠이=가득, 만땅=가득, 앵꼬=바닥남, 소꼬=바닥, 신삥=새것";
 const DEFAULT_VOCAB = "반응기, 교반기, 저장탱크, 건조기, 제국기, 호이스트크레인, 리본혼합기, 컨베이어, 열교환기, 압력용기, 진공펌프, 기어펌프, 원심펌프, 블로워, 집진기, 스크러버, 사일로, 호퍼, 피더, 스크류컨베이어, 플랜지, 노즐, 맨홀, 자켓, 코일, 임펠러, 패들, 앵커, 배플, 감속기, 기어드모터, 샤프트, 커플링, 베어링, 메카니컬씰, 그랜드패킹, 가스켓, 오링, 볼트, 너트, 와셔, 앵커볼트, 레벨게이지, 사이트글라스, 안전밸브, 체크밸브, 볼밸브, 게이트밸브, 버터플라이밸브, 솔레노이드밸브, 엘보, 티, 레듀샤, 니플, 소켓, 유니온, 헤룰, 클램프, 보온, 단열, 서포트, 레그, 스커트, 브라켓, 경판, 동체, 쉘, 튜브시트, SUS304, SUS316, SUS316L, SS400, 탄소강, 스테인리스, 알루미늄, 두께(T), 파이(Ø), 외경, 내경, 공차, 평탄도, 진원도, 사양서, 도면, 승인도, 제작도, 견적서, 발주서, 납기, 검수, 출하, 시운전, 하자보수, 레이저 절단, 플라즈마 절단, 절곡, 성형, 롤링, 빠우, 버핑, 연마, 경면, 헤어라인, 산세, 부동태, 도장, 분체도장, 용접, 티그용접, 미그용접, 알곤용접, 가접, 비드, 사상, 그라인딩, 조립, 가공, 선반, 밀링, 머시닝센터, 탭, 드릴링, 비파괴검사, 수압시험, 기밀시험, 침투탐상, 방사선투과, 용접사, 지그, 인버터, VFD, 모터, 마력(HP), kW, RPM, 3상, 단상, 220V, 380V, 440V, 전류, 전압, 차단기, 누전차단기, 마그네트, 전자접촉기, 계전기, 릴레이, 타이머, PLC, HMI, 터치패널, 센서, 근접센서, 리미트스위치, 레벨센서, 압력센서, 온도센서, 열전대, RTD, 로드셀, 판넬, 제어반, 분전반, MCC, 배선, 접지, 케이블, 트레이, 결선, 시퀀스, 인터록, 비상정지, 경동글로벌텍, 강명유니버스"; // 이 시간마다 녹음을 자동으로 나눠 저장
 const $app = document.getElementById("app");
 
@@ -115,6 +116,8 @@ const settings = {
   set token(v){ localStorage.setItem("mn_token", v.trim()); },
   get vocab(){ const v = localStorage.getItem("mn_vocab"); return v === null ? DEFAULT_VOCAB : v; },
   set vocab(v){ localStorage.setItem("mn_vocab", v.trim()); },
+  get slang(){ const v = localStorage.getItem("mn_slang"); return v === null ? DEFAULT_SLANG : v; },
+  set slang(v){ localStorage.setItem("mn_slang", v.trim()); },
   get extra(){ return localStorage.getItem("mn_extra") || ""; },
   set extra(v){ localStorage.setItem("mn_extra", v); }
 };
@@ -742,10 +745,11 @@ function tplTranscribe(){
 - 말하는 사람을 목소리로 구분해서 나눠 줘. 이름을 모르면 "참석자1", "참석자2" 처럼 적어.
 - 제조업(설비 제작, 기계, 전기, 배관, 용접, 가공) 현장의 업무 대화야. 전문 용어, 규격, 숫자(치수·수량·전압·금액)는 특히 정확하게 적어.
 {{#vocab}}- 자주 나오는 단어야. 비슷하게 들리면 이 철자 그대로 적어: {{vocab}}
-{{/vocab}}- 사투리나 억양이 센 말도 뜻을 살려 정확한 단어로 적어. 사투리 단어는 그대로 적되, 뜻이 헷갈릴 수 있으면 바로 뒤 괄호에 표준어를 붙여(예: 정구지(부추)).
+{{/vocab}}{{#slang}}- 현장에서 쓰는 말(일본어에서 온 말, 줄인 말)은 표준어로 바꾸지 말고 들리는 대로 적되, 바로 뒤 괄호에 표준어를 붙여. 예: 10메다(미터), 기스(흠집). 아래 목록을 참고하고, 목록에 없는 현장 말도 같은 방식으로 적어 (현장 말=표준어): {{slang}}
+{{/slang}}- 사투리나 억양이 센 말도 뜻을 살려 정확한 단어로 적어. 사투리 단어는 그대로 적되, 뜻이 헷갈릴 수 있으면 바로 뒤 괄호에 표준어를 붙여(예: 정구지(부추)).
 - 발음이 뭉개지거나 빠른 말은 앞뒤 문맥과 위 용어를 보고 가장 그럴듯한 단어로 적고, 확실하지 않은 단어 뒤에는 (?)를 붙여.
 - 기계 소리, 공구 소리, 에어컨·환기 소리, 차 소리, 키보드·종이 소리 같은 배경 소음은 무시하고 사람 말소리만 적어. 멀리서 들리는 남의 대화도 적지 마.
-`, { vocab: settings.vocab }) + `{{#attendees}}- 참석자 명단: {{attendees}}. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.
+`, { vocab: settings.vocab, slang: settings.slang }) + `{{#attendees}}- 참석자 명단: {{attendees}}. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.
 {{/attendees}}{{#known}}- 앞 구간에서 쓴 화자 이름: {{known}}. 같은 사람이면 같은 이름을 그대로 써.
 {{/known}}- 요약하거나 고치지 말고 들리는 대로 적어. "음", "어" 같은 군말만 빼.
 - 정말 알아들을 수 없는 부분만 [안 들림]으로 적어.
@@ -761,6 +765,7 @@ function tplSummary(marks){
 {{/marks}}`, { marks: (marks || []).map(fmtTime).join(", ") }) + `{{#title}} 회의 제목: {{title}}{{/title}}{{#attendees}} / 참석자: {{attendees}}{{/attendees}}
 제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.
 "[통화]"로 시작하는 줄은 회의와 상관없는 전화 통화라서 요약·결정사항·할 일·숫자 정보에 넣지 마.
+제목·요약·결정사항·할 일·숫자 정보는 현장 말 대신 표준어로 써(예: 메다→미터, 기스→흠집, 시마이→마무리). 받아쓰기 괄호 안에 표준어가 있으면 그걸 써.
 ` + fillTpl(`{{#vocab}}업계 용어와 회사 이름은 이 철자를 써: {{vocab}}
 {{/vocab}}{{#extra}}추가 요청: {{extra}}
 {{/extra}}`, { vocab: settings.vocab, extra: settings.extra }) + `다음 JSON 형식으로만 답해:
@@ -987,6 +992,9 @@ function renderSettings(){
     <label>자주 나오는 단어 (업계 용어·회사·사람 이름, 쉼표로 구분)</label>
     <textarea id="sVocab" style="min-height:110px">${esc(settings.vocab)}</textarea>
     <p class="sub">받아쓸 때 이 단어들은 이 철자대로 적어요.</p>
+    <label>현장 말 (현장 말=표준어, 쉼표로 구분)</label>
+    <textarea id="sSlang" style="min-height:110px">${esc(settings.slang)}</textarea>
+    <p class="sub">받아쓰기에는 "10메다(미터)"처럼 들리는 대로 적고 괄호에 표준어를 붙여요. AI 정리는 표준어로 써요.</p>
     <label>정리할 때 추가로 부탁할 것 (선택)</label>
     <textarea id="sExtra" placeholder="예: 거래처 이름과 납기는 꼭 따로 적어 줘">${esc(settings.extra)}</textarea>
     <label>AI 모델 이름 (보통 그대로 두세요)</label>
@@ -1001,6 +1009,7 @@ function renderSettings(){
     settings.people = document.getElementById("sPeople").value.split(",").map(s => s.trim()).filter(Boolean);
     settings.extra = document.getElementById("sExtra").value.trim();
     settings.vocab = document.getElementById("sVocab").value;
+    settings.slang = document.getElementById("sSlang").value;
     settings.server = document.getElementById("sServer").value;
     settings.token = document.getElementById("sToken").value;
   };
