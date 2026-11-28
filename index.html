@@ -228,6 +228,7 @@ async function serverRetry(id, onlySummary){
     await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {}, tplT: tplTranscribe(), tplS: tplSummary(m.marks),
       utterances: onlySummary && m.edited ? m.utterances : undefined });
     if (!onlySummary) { m.utterances = []; m.speakerNames = {}; m.summary = null; }
+    m.processedLocally = false;
     m.status = "server"; m.error = ""; m.server = { status: onlySummary ? "summarizing" : "queued" }; await putM(m);
     toast("구글에서 다시 정리해요. 화면을 꺼도 돼요"); startPolling();
   } catch(e){ alert(e.message); }
@@ -243,6 +244,7 @@ async function syncServer(force){
     for (const it of items) {
       let m = await getM(it.id);
       if (m && !m.uploaded && !m.remoteOnly) continue; // 이 폰에서 올리는 중이거나 폰에서만 처리한 회의
+      if (m && m.processedLocally) continue; // 서버 대신 이 폰에서 다시 처리한 회의
       if (!m) {
         if (it.status === "receiving") continue;
         m = { id: it.id, title: it.title, titleAuto: true, attendees: "", createdAt: it.createdAt, duration: it.duration || 0, segments: [], status: "server", speakerNames: {}, remoteOnly: true };
@@ -668,18 +670,52 @@ async function uploadFile(blob, mime, onProg){
   if (file.state === "FAILED") throw new Error("구글이 녹음 파일을 처리하지 못했어요.");
   return { file_data: { mime_type: file.mimeType || mime, file_uri: file.uri } };
 }
-async function generate(parts){
-  const r = await gfetch(API_BASE + "/v1beta/models/" + encodeURIComponent(settings.model) + ":generateContent", {
+// 회의 중 거친 말·욕설 때문에 막히지 않게 안전 필터를 끔
+const SAFETY = ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"].map(c => ({ category: c, threshold: "BLOCK_NONE" }));
+const FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-flash-lite-latest"];
+async function generate(parts, model){
+  const r = await gfetch(API_BASE + "/v1beta/models/" + encodeURIComponent(model || settings.model) + ":generateContent", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
-    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0.2, maxOutputTokens: 65536, responseMimeType: "application/json" } })
+    body: JSON.stringify({ contents: [{ role: "user", parts }], safetySettings: SAFETY, generationConfig: { temperature: 0.2, maxOutputTokens: 65536, responseMimeType: "application/json" } })
   });
   const data = await r.json();
   const cand = data.candidates && data.candidates[0];
-  if (!cand) throw new Error("AI가 답을 주지 않았어요." + (data.promptFeedback && data.promptFeedback.blockReason ? " (" + data.promptFeedback.blockReason + ")" : ""));
+  const blockedBy = (data.promptFeedback && data.promptFeedback.blockReason) || (cand && /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII|OTHER/.test(cand.finishReason || "") && !(cand.content && cand.content.parts && cand.content.parts.length) ? cand.finishReason : "");
+  if (!cand || blockedBy) { const e = new Error("AI가 답을 주지 않았어요." + (blockedBy ? " (" + blockedBy + ")" : "")); e.blocked = true; throw e; }
   const text = ((cand.content && cand.content.parts) || []).filter(p => !p.thought && p.text).map(p => p.text).join("");
   if (cand.finishReason === "MAX_TOKENS") throw new Error("녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 30~40분 단위로 나눠서 녹음해 주세요.");
   return parseJSON(text);
+}
+// 거부당하면 다른 모델로 다시 시도
+async function generateRobust(parts){
+  let last;
+  for (const mdl of [settings.model, ...FALLBACK_MODELS.filter(x => x !== settings.model)]) {
+    try { return await generate(parts, mdl); }
+    catch(e){ last = e; if (!(e.blocked || e.status === 404)) throw e; }
+  }
+  throw last;
+}
+// 녹음을 4분짜리 작은 조각(WAV)으로 나눔 → 문제 있는 구간만 건너뛰고 나머지는 받아쓸 수 있게
+async function splitAudio(blob, chunkSec){
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Ctx) throw new Error("no audio");
+  const buf = await blob.arrayBuffer();
+  const ctx = new Ctx(1, 16000, 16000);
+  const ab = await new Promise((res, rej) => { const pr = ctx.decodeAudioData(buf, res, rej); if (pr && pr.then) pr.then(res, rej); });
+  const rate = ab.sampleRate, n = ab.length, chs = ab.numberOfChannels;
+  const ch0 = ab.getChannelData(0), ch1 = chs > 1 ? ab.getChannelData(1) : null;
+  const step = Math.floor(chunkSec * rate), out = [];
+  for (let s = 0; s < n; s += step) {
+    const e = Math.min(n, s + step), len = e - s;
+    const ws = new ArrayBuffer(44 + len * 2), v = new DataView(ws);
+    const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+    w(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, len * 2, true);
+    for (let i = 0; i < len; i++) { let x = ch1 ? (ch0[s + i] + ch1[s + i]) / 2 : ch0[s + i]; x = Math.max(-1, Math.min(1, x)); v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true); }
+    out.push({ blob: new Blob([ws], { type: "audio/wav" }), start: s / rate, dur: len / rate });
+  }
+  return out;
 }
 function parseJSON(text){
   let t = String(text || "").trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
@@ -698,32 +734,50 @@ async function processMeeting(id, onlySummary){
     if (!settings.key) throw new Error("설정에서 Gemini API 키를 먼저 넣어 주세요.");
     m.status = "working"; m.error = ""; await putM(m); if (current.view === "detail" && current.arg === id) renderDetail(id);
     if (!onlySummary || !m.utterances || !m.utterances.length) {
-      let utts = [], offset = 0, known = [];
+      let utts = [], offset = 0, known = [], skipped = 0, total = 0;
+      // 녹음을 4분 조각으로 나눔 (안 되면 원래 크기로)
+      setProg("녹음을 작은 조각으로 나누는 중…");
+      const jobs = [];
       for (let i = 0; i < m.segments.length; i++) {
         const seg = m.segments[i];
-        setProg(`받아쓰는 중… (${i + 1}/${m.segments.length}구간) 회의 길이에 따라 몇 분 걸려요`);
-        const mime = geminiMime(seg);
-        const audioPart = seg.blob.size <= INLINE_LIMIT
-          ? { inline_data: { mime_type: mime, data: await blobToBase64(seg.blob) } }
-          : await uploadFile(seg.blob, mime, setProg);
-        setProg(`받아쓰는 중… (${i + 1}/${m.segments.length}구간) 회의 길이에 따라 몇 분 걸려요`);
-        const res = await generate([audioPart, { text: transcribePrompt(m, known) }]);
+        let pieces = null;
+        try { pieces = await splitAudio(seg.blob, 240); } catch(e){ pieces = null; }
+        if (pieces && pieces.length) pieces.forEach(pc => jobs.push({ blob: pc.blob, mime: "audio/wav", start: offset + pc.start, dur: pc.dur }));
+        else jobs.push({ blob: seg.blob, mime: geminiMime(seg), start: offset, dur: seg.duration || 0 });
+        offset += (pieces && pieces.length) ? pieces.reduce((a, x) => a + x.dur, 0) : (seg.duration || 0);
+      }
+      total = jobs.length;
+      for (let j = 0; j < jobs.length; j++) {
+        const jb = jobs[j];
+        setProg(`받아쓰는 중… (${j + 1}/${jobs.length}) 이 화면을 켜 두세요`);
+        const audioPart = jb.blob.size <= INLINE_LIMIT
+          ? { inline_data: { mime_type: jb.mime, data: await blobToBase64(jb.blob) } }
+          : await uploadFile(jb.blob, jb.mime, setProg);
+        let res;
+        try { res = await generateRobust([audioPart, { text: transcribePrompt(m, known) }]); }
+        catch(e){
+          if (!e.blocked) throw e;
+          skipped++;
+          utts.push({ speaker: "⚠", time: jb.start, text: `[${fmtTime(jb.start)}~${fmtTime(jb.start + jb.dur)} 구간은 구글이 처리를 거부해서 받아쓰지 못했어요. 녹음 탭에서 들어 보세요.]` });
+          continue;
+        }
         const list = Array.isArray(res.utterances) ? res.utterances : (Array.isArray(res) ? res : []);
         list.forEach(u => {
           const spk = String(u.speaker || "참석자").trim();
           if (!known.includes(spk)) known.push(spk);
-          utts.push({ speaker: spk, time: offset + parseTimeStr(u.time), text: String(u.text || "").trim() });
+          utts.push({ speaker: spk, time: jb.start + parseTimeStr(u.time), text: String(u.text || "").trim() });
         });
-        offset += seg.duration || 0;
       }
+      if (total && skipped === total) throw new Error("구글이 모든 구간 처리를 거부했어요. 녹음 탭에서 녹음이 제대로 됐는지 들어 보세요.");
+      if (skipped) toast(`${skipped}개 구간은 건너뛰고 나머지를 받아썼어요`);
       m.utterances = utts.filter(u => u.text);
       if (!m.utterances.length) throw new Error("녹음에서 말소리를 찾지 못했어요. 녹음이 제대로 됐는지 '녹음' 탭에서 들어 보세요.");
       await putM(m);
     }
     setProg("정리하는 중…");
-    m.summary = await generate([{ text: summaryPrompt(m) }]);
+    m.summary = await generateRobust([{ text: summaryPrompt(m) }]);
     if (m.titleAuto && m.summary && m.summary.title) m.title = String(m.summary.title).slice(0, 40);
-    m.status = "done"; await putM(m);
+    m.status = "done"; m.processedLocally = true; await putM(m);
     toast("정리가 끝났어요");
   } catch(e){
     m.status = "error"; m.error = e.message; await putM(m);
@@ -845,6 +899,7 @@ async function renderDetail(id){
       <button id="bRun" ${busy ? "disabled" : ""}>${needUpload ? (m.status === "error" ? "다시 올리기" : "받아쓰기 + 정리") : (m.utterances && m.utterances.length ? "다시 정리" : "받아쓰기 + 정리")}</button>
       ${m.utterances && m.utterances.length ? `<button id="bRedo" ${busy ? "disabled" : ""}>다시 받아쓰기</button>` : ""}
     </div>
+    ${m.segments.length && !busy && (m.status === "error" || onServer) ? `<button id="bLocal" style="width:100%;margin-top:10px">이 폰에서 다시 처리 (4분씩 나눠서)</button><p class="sub" style="margin-top:4px">구글이 거부한 구간만 건너뛰고 나머지를 받아써요. 설정에 Gemini 키가 있어야 하고, 끝날 때까지 화면을 켜 두세요.</p>` : ""}
     <button class="danger" id="bDel" style="width:100%;margin-top:24px">이 회의 삭제</button>`;
   document.getElementById("bBack").onclick = () => go("list");
   document.getElementById("bRename").onclick = async () => { const t = prompt("회의 제목", m.title); if (t && t.trim()) { m.title = t.trim(); m.titleAuto = false; await putM(m); renderDetail(id); } };
@@ -942,6 +997,11 @@ ${transcriptText(m)}`);
   document.getElementById("bCopy").onclick = () => copyText(exportText(m));
   document.getElementById("bShare").onclick = () => { const text = exportText(m); if (navigator.share) navigator.share({ title: m.title, text }).catch(() => {}); else copyText(text); };
   const hasText = !!(m.utterances && m.utterances.length);
+  const bLocal = document.getElementById("bLocal");
+  if (bLocal) bLocal.onclick = () => {
+    if (!settings.key) return alert("설정 → Gemini API 키에 키를 먼저 넣어 주세요.\n(키는 aistudio.google.com/apikey 에서 복사할 수 있어요)");
+    m.utterances = []; putM(m).then(() => processMeeting(id));
+  };
   document.getElementById("bRun").onclick = () => {
     if (needUpload) return uploadToServer(id);
     if (onServer) { if (!serverOn()) return alert("설정에서 처리 서버 주소와 비밀번호를 넣어 주세요."); return serverRetry(id, hasText); }
