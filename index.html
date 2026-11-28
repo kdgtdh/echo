@@ -91,7 +91,7 @@ a{color:var(--link)}
 <div id="topfill"></div>
 <div class="toast" id="toast"></div>
 <div id="dim" class="hidden" style="position:fixed;inset:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#3a3a3a;font-size:14px;text-align:center"><div id="dimTimer" style="font-size:28px;font-variant-numeric:tabular-nums">0:00</div><div style="margin-top:6px">녹음 중 · 한 번 누르면 돌아와요<br>두 번 누르면 ★ 중요 표시</div></div>
-<input type="file" id="filePick" accept="audio/*,video/mp4,.m4a,.mp3,.wav,.aac" class="hidden">
+<input type="file" id="filePick" multiple accept="audio/*,video/mp4,.m4a,.mp3,.wav,.aac" class="hidden">
 <script>
 "use strict";
 /* ===== 기본 설정 ===== */
@@ -135,9 +135,26 @@ function db(){
 }
 async function store(mode){ return (await db()).transaction("meetings", mode).objectStore("meetings"); }
 function req2p(r){ return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
-async function getAll(){ return req2p((await store("readonly")).getAll()); }
-async function getM(id){ return req2p((await store("readonly")).get(id)); }
-async function putM(m){ m.updatedAt = Date.now(); return req2p((await store("readwrite")).put(m)); }
+// 사파리는 저장해 둔 Blob을 나중에 못 읽는 버그가 있어서, 녹음은 바이트(ArrayBuffer)로 바꿔 저장함
+function thaw(m){
+  if (m && m.segments) m.segments = m.segments.map(g => (g && g.buf && !g.blob) ? (() => { const blob = new Blob([g.buf], { type: g.type || g.mime || "audio/mp4" }); _bufCache.set(blob, g.buf); return Object.assign({}, g, { blob, buf: undefined }); })() : g);
+  return m;
+}
+const _bufCache = new WeakMap(); // 같은 녹음을 매번 다시 읽지 않게
+async function freeze(m){
+  if (!m.segments || !m.segments.length) return m;
+  const segs = [];
+  for (const g of m.segments) {
+    if (g && g.blob && !g.buf) {
+      try { let buf = _bufCache.get(g.blob); if (!buf) { buf = await g.blob.arrayBuffer(); _bufCache.set(g.blob, buf); } segs.push(Object.assign({}, g, { blob: undefined, buf, type: g.blob.type || g.mime || "" })); }
+      catch(e){ segs.push(g); } // 이미 못 읽는 옛 녹음은 그대로 둠
+    } else segs.push(g);
+  }
+  return Object.assign({}, m, { segments: segs });
+}
+async function getAll(){ return (await req2p((await store("readonly")).getAll())).map(thaw); }
+async function getM(id){ return thaw(await req2p((await store("readonly")).get(id))); }
+async function putM(m){ m.updatedAt = Date.now(); const rec = await freeze(m); return req2p((await store("readwrite")).put(rec)); }
 async function delM(id){ return req2p((await store("readwrite")).delete(id)); }
 
 /* ===== 공통 도우미 ===== */
@@ -168,6 +185,8 @@ const SERVER_STATUS = { receiving:"올리는 중", queued:"정리 대기", trans
 // 구글이 처리를 거부했을 때 이유를 알기 쉽게 바꿔 보여 줌
 function explainError(msg){
   msg = String(msg || "");
+  if (/NotFound|object can ?not be found|could not be found|NotReadable/i.test(msg))
+    return "이 폰에 저장된 녹음 파일을 읽지 못했어요 (아이폰 사파리 저장소 문제). 녹음은 구글 드라이브 '회의노트' 폴더에도 저장돼 있어요. 드라이브 앱에서 이 회의 파일들(_1, _2 …)을 '파일'에 저장한 뒤, 목록 화면의 '파일 가져오기'로 한꺼번에 골라 넣으면 다시 정리할 수 있어요.";
   if (/\((OTHER|PROHIBITED_CONTENT|BLOCKLIST|SAFETY|RECITATION)\)/.test(msg) || /RECITATION/.test(msg))
     return "구글이 이 녹음 처리를 거부했어요. 음악, 유튜브, TV, 라디오처럼 저작권이 있는 소리가 섞여 있으면 이렇게 될 수 있어요. 실제 대화만 녹음해서 다시 해 보세요.";
   return msg;
@@ -365,12 +384,21 @@ async function renderListBody(){
   }
 }
 document.getElementById("filePick").onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-  const dur = await blobDuration(f);
-  const m = { id: uid(), title: f.name.replace(/\.[^.]+$/, "") || "가져온 녹음", attendees: "", createdAt: Date.now(),
-    duration: dur, segments: [{ blob: f, mime: f.type || guessMime(f.name), duration: dur }], status: "ready", speakerNames: {}, titleAuto: true };
+  // 여러 파일을 고르면 이름 순서대로 이어서 한 회의로 만듦 (드라이브의 _1, _2, _3 파일)
+  const files = Array.from(e.target.files || []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })); e.target.value = ""; if (!files.length) return;
+  toast(files.length > 1 ? `파일 ${files.length}개를 이어 붙이는 중…` : "파일 가져오는 중…");
+  const segments = []; let total = 0;
+  for (const f of files) {
+    let b; try { b = new Blob([await f.arrayBuffer()], { type: f.type || guessMime(f.name) }); } catch(err){ return alert("파일을 읽지 못했어요: " + f.name + "\n'파일' 앱에 먼저 저장한 뒤 다시 골라 주세요."); }
+    const dur = await blobDuration(b); total += dur || 0;
+    segments.push({ blob: b, mime: f.type || guessMime(f.name), duration: dur });
+  }
+  const base = files[0].name.replace(/\.[^.]+$/, "").replace(/_\d+$/, "");
+  const m = { id: uid(), title: base || "가져온 녹음", attendees: "", createdAt: Date.now(),
+    duration: total, segments, status: "ready", speakerNames: {}, titleAuto: true };
   await putM(m); go("detail", m.id);
-  autoProcess(m.id);
+  // 키가 있으면 이 폰에서 4분씩 나눠 처리 (구글이 거부한 구간만 건너뜀). 끝날 때까지 화면을 켜 두세요.
+  if (settings.key) processMeeting(m.id); else autoProcess(m.id);
 };
 function guessMime(name){ const x = (name.split(".").pop() || "").toLowerCase(); return { m4a:"audio/mp4", mp4:"audio/mp4", mp3:"audio/mp3", wav:"audio/wav", aac:"audio/aac", webm:"audio/webm", ogg:"audio/ogg" }[x] || "audio/mp4"; }
 
