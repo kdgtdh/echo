@@ -678,7 +678,7 @@ async function generate(parts, model){
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
     body: JSON.stringify({ contents: [{ role: "user", parts }], safetySettings: SAFETY, generationConfig: { temperature: 0.2, maxOutputTokens: 65536, responseMimeType: "application/json" } })
-  });
+  }, 2); // 바쁘면 오래 기다리지 않고 다른 모델로 넘어감
   const data = await r.json();
   const cand = data.candidates && data.candidates[0];
   const blockedBy = (data.promptFeedback && data.promptFeedback.blockReason) || (cand && /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII|OTHER/.test(cand.finishReason || "") && !(cand.content && cand.content.parts && cand.content.parts.length) ? cand.finishReason : "");
@@ -692,7 +692,7 @@ async function generateRobust(parts){
   let last;
   for (const mdl of [settings.model, ...FALLBACK_MODELS.filter(x => x !== settings.model)]) {
     try { return await generate(parts, mdl); }
-    catch(e){ last = e; if (!(e.blocked || e.status === 404)) throw e; }
+    catch(e){ last = e; if (!(e.blocked || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; } // 거부·바쁨·사용량 초과면 다음 모델로
   }
   throw last;
 }
@@ -1084,7 +1084,7 @@ function renderSettings(){
   document.getElementById("bSave").onclick = () => { save(); toast("저장했어요"); go("list"); };
   document.getElementById("bTest").onclick = async () => {
     save(); const b = document.getElementById("bTest"); b.disabled = true; b.textContent = "확인 중…";
-    try { const r = await generate([{ text: '{"ok":true} 를 그대로 JSON으로 답해.' }]); b.textContent = r && r.ok ? "키가 잘 작동해요 ✓" : "응답은 왔어요 ✓"; }
+    try { const r = await generateRobust([{ text: '{"ok":true} 를 그대로 JSON으로 답해.' }]); b.textContent = r && r.ok ? "키가 잘 작동해요 ✓" : "응답은 왔어요 ✓"; }
     catch(e){ b.textContent = "키 확인하기"; alert(e.message); }
     b.disabled = false;
   };
