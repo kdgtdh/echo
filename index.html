@@ -92,15 +92,16 @@ a{color:var(--link)}
 <div class="toast" id="toast"></div>
 <div id="dim" class="hidden" style="position:fixed;inset:0;background:#000;z-index:50;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#3a3a3a;font-size:14px;text-align:center"><div id="dimTimer" style="font-size:28px;font-variant-numeric:tabular-nums">0:00</div><div style="margin-top:6px">녹음 중 · 한 번 누르면 돌아와요<br>두 번 누르면 ★ 중요 표시</div></div>
 <input type="file" id="filePick" multiple accept="audio/*,video/mp4,.m4a,.mp3,.wav,.aac" class="hidden">
+<input type="file" id="restorePick" class="hidden">
 <script>
 "use strict";
 /* ===== 기본 설정 ===== */
 const API_BASE = "https://generativelanguage.googleapis.com";
 const INLINE_LIMIT = 12 * 1024 * 1024; // 이보다 큰 파일은 Files API로 업로드
 const DEFAULT_MODEL = "gemini-flash-latest";
-const SEGMENT_SEC = 20 * 60;
+const SEGMENT_SEC = 20 * 60; // 이 시간마다 녹음을 자동으로 나눠 저장
 const DEFAULT_SLANG = "메다=미터, 미리=밀리미터, 센치=센티미터, 키로=킬로, 헤베=제곱미터, 루베=세제곱미터, 파이=지름, 아루=반지름(R), 데파=테이퍼, 구배=기울기, 고바이=경사, 하바=폭, 다테=세로, 요꼬=가로, 나나메=사선, 니꾸=살두께, 아다마=머리, 기리=드릴, 기리코=절삭칩, 시아게=마무리 가공, 나라시=고르기, 빠우=광택 연마, 뻬빠=사포, 야스리=줄, 다이스=수나사 가공, 바이트=절삭 공구, 센타=센터, 가다=틀, 가다와꾸=형틀, 와꾸=틀, 시보리=스피닝 성형, 가시메=코킹, 가네=직각, 사시가네=곱자, 스미=먹줄, 스미다시=먹매김, 마끼=감기, 마끼자=줄자, 야끼=열처리, 야끼이레=담금질, 야끼모도시=뜨임, 이모노=주물, 멕기=도금, 사비=녹, 사비도메=녹막이, 뼁끼=페인트, 신나=시너, 빠데=퍼티, 헤라=주걱, 함마=망치, 오함마=큰 망치, 빠루=쇠지레, 스빠나=스패너, 몽키=멍키스패너, 뻰찌=펜치, 니빠=니퍼, 도라이바=드라이버, 드라이바=드라이버, 고데=흙손, 시노=결속 꼬챙이, 반생=결속선, 하리가네=철사, 데스타=테스터, 와샤=와셔, 빠킹=패킹, 보루도=볼트, 나또=너트, 사라볼트=접시머리 볼트, 앙카=앵커, 후랜지=플랜지, 후렌지=플랜지, 빠이프=파이프, 도꾸리=엘보, 니뿌루=니플, 레듀샤=리듀서, 찬넬=채널, 가꾸=각관, 가꾸목=각목, 다루끼=각재, 오비끼=멍에, 모다=모터, 기아=기어, 기아박스=감속기, 베아링=베어링, 샤후트=샤프트, 아시바=비계, 데스리=난간, 우마=받침틀, 다이=작업대, 구루마=손수레, 구레인=크레인, 호크=포크, 파렛트=팔레트, 하꼬=상자, 덴조=천장, 유카=바닥, 가베=벽, 하리=보, 메지=줄눈, 오사마리=마감, 마도메=마무리 정리, 브레카=차단기, 누전브레카=누전차단기, 마그네트=전자접촉기, 아스=접지, 쇼트=합선, 스위찌=스위치, 덴기=전기, 밧데리=배터리, 시마이=마무리, 단도리=준비, 겐또=어림, 와리=나누기, 쇼부=흥정, 야리끼리=일괄 도급, 우께도리=도급, 데나오시=재시공, 데마찌=대기, 노가다=막일, 함바=현장 식당, 간조=품삯 계산, 오야=책임자, 오야지=책임자, 데모도=조수, 시다=보조, 곤조=근성, 기스=흠집, 데꼬보꼬=울퉁불퉁, 이빠이=가득, 만땅=가득, 앵꼬=바닥남, 소꼬=바닥, 신삥=새것";
-const DEFAULT_VOCAB = "반응기, 교반기, 저장탱크, 건조기, 제국기, 호이스트크레인, 리본혼합기, 컨베이어, 열교환기, 압력용기, 진공펌프, 기어펌프, 원심펌프, 블로워, 집진기, 스크러버, 사일로, 호퍼, 피더, 스크류컨베이어, 플랜지, 노즐, 맨홀, 자켓, 코일, 임펠러, 패들, 앵커, 배플, 감속기, 기어드모터, 샤프트, 커플링, 베어링, 메카니컬씰, 그랜드패킹, 가스켓, 오링, 볼트, 너트, 와셔, 앵커볼트, 레벨게이지, 사이트글라스, 안전밸브, 체크밸브, 볼밸브, 게이트밸브, 버터플라이밸브, 솔레노이드밸브, 엘보, 티, 레듀샤, 니플, 소켓, 유니온, 헤룰, 클램프, 보온, 단열, 서포트, 레그, 스커트, 브라켓, 경판, 동체, 쉘, 튜브시트, SUS304, SUS316, SUS316L, SS400, 탄소강, 스테인리스, 알루미늄, 두께(T), 파이(Ø), 외경, 내경, 공차, 평탄도, 진원도, 사양서, 도면, 승인도, 제작도, 견적서, 발주서, 납기, 검수, 출하, 시운전, 하자보수, 레이저 절단, 플라즈마 절단, 절곡, 성형, 롤링, 빠우, 버핑, 연마, 경면, 헤어라인, 산세, 부동태, 도장, 분체도장, 용접, 티그용접, 미그용접, 알곤용접, 가접, 비드, 사상, 그라인딩, 조립, 가공, 선반, 밀링, 머시닝센터, 탭, 드릴링, 비파괴검사, 수압시험, 기밀시험, 침투탐상, 방사선투과, 용접사, 지그, 인버터, VFD, 모터, 마력(HP), kW, RPM, 3상, 단상, 220V, 380V, 440V, 전류, 전압, 차단기, 누전차단기, 마그네트, 전자접촉기, 계전기, 릴레이, 타이머, PLC, HMI, 터치패널, 센서, 근접센서, 리미트스위치, 레벨센서, 압력센서, 온도센서, 열전대, RTD, 로드셀, 판넬, 제어반, 분전반, MCC, 배선, 접지, 케이블, 트레이, 결선, 시퀀스, 인터록, 비상정지, 경동글로벌텍, 강명유니버스"; // 이 시간마다 녹음을 자동으로 나눠 저장
+const DEFAULT_VOCAB = "반응기, 교반기, 저장탱크, 건조기, 제국기, 호이스트크레인, 리본혼합기, 컨베이어, 열교환기, 압력용기, 진공펌프, 기어펌프, 원심펌프, 블로워, 집진기, 스크러버, 사일로, 호퍼, 피더, 스크류컨베이어, 플랜지, 노즐, 맨홀, 자켓, 코일, 임펠러, 패들, 앵커, 배플, 감속기, 기어드모터, 샤프트, 커플링, 베어링, 메카니컬씰, 그랜드패킹, 가스켓, 오링, 볼트, 너트, 와셔, 앵커볼트, 레벨게이지, 사이트글라스, 안전밸브, 체크밸브, 볼밸브, 게이트밸브, 버터플라이밸브, 솔레노이드밸브, 엘보, 티, 레듀샤, 니플, 소켓, 유니온, 헤룰, 클램프, 보온, 단열, 서포트, 레그, 스커트, 브라켓, 경판, 동체, 쉘, 튜브시트, SUS304, SUS316, SUS316L, SS400, 탄소강, 스테인리스, 알루미늄, 두께(T), 파이(Ø), 외경, 내경, 공차, 평탄도, 진원도, 사양서, 도면, 승인도, 제작도, 견적서, 발주서, 납기, 검수, 출하, 시운전, 하자보수, 레이저 절단, 플라즈마 절단, 절곡, 성형, 롤링, 빠우, 버핑, 연마, 경면, 헤어라인, 산세, 부동태, 도장, 분체도장, 용접, 티그용접, 미그용접, 알곤용접, 가접, 비드, 사상, 그라인딩, 조립, 가공, 선반, 밀링, 머시닝센터, 탭, 드릴링, 비파괴검사, 수압시험, 기밀시험, 침투탐상, 방사선투과, 용접사, 지그, 인버터, VFD, 모터, 마력(HP), kW, RPM, 3상, 단상, 220V, 380V, 440V, 전류, 전압, 차단기, 누전차단기, 마그네트, 전자접촉기, 계전기, 릴레이, 타이머, PLC, HMI, 터치패널, 센서, 근접센서, 리미트스위치, 레벨센서, 압력센서, 온도센서, 열전대, RTD, 로드셀, 판넬, 제어반, 분전반, MCC, 배선, 접지, 케이블, 트레이, 결선, 시퀀스, 인터록, 비상정지, 경동글로벌텍, 강명유니버스";
 const $app = document.getElementById("app");
 
 const settings = {
@@ -137,6 +138,7 @@ async function store(mode){ return (await db()).transaction("meetings", mode).ob
 function req2p(r){ return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
 // 사파리는 저장해 둔 Blob을 나중에 못 읽는 버그가 있어서, 녹음은 바이트(ArrayBuffer)로 바꿔 저장함
 function thaw(m){
+  if (m) migrateTodoDone(m);
   if (m && m.segments) m.segments = m.segments.map(g => (g && g.buf && !g.blob) ? (() => { const blob = new Blob([g.buf], { type: g.type || g.mime || "audio/mp4" }); _bufCache.set(blob, g.buf); return Object.assign({}, g, { blob, buf: undefined }); })() : g);
   return m;
 }
@@ -336,6 +338,17 @@ async function renderList(){
   syncServer();
 }
 function todosOf(m){ const t = m.summary && m.summary.todos; return Array.isArray(t) ? t : []; }
+// 할 일 완료 표시는 '몇 번째'가 아니라 '할 일 내용'으로 기억함 → 다시 정리해서 순서가 바뀌어도 엉뚱한 항목에 체크가 안 붙음
+function todoKey(t){ return "k:" + String(typeof t === "string" ? t : (t && t.task) || "").trim(); }
+function isTodoDone(m, t){ return !!(m.todoDone || {})[todoKey(t)]; }
+function toggleTodo(m, t){ if (!t) return; m.todoDone = m.todoDone || {}; const k = todoKey(t); if (m.todoDone[k]) delete m.todoDone[k]; else m.todoDone[k] = true; }
+function migrateTodoDone(m){ // 예전 방식(번호) 기록을 내용 방식으로 바꿈
+  const d = m.todoDone; if (!d) return;
+  const keys = Object.keys(d); if (!keys.some(k => /^\d+$/.test(k))) return;
+  const todos = todosOf(m), nd = {};
+  keys.forEach(k => { if (/^\d+$/.test(k)) { if (d[k] && todos[+k]) nd[todoKey(todos[+k])] = true; } else nd[k] = d[k]; });
+  m.todoDone = nd;
+}
 function matchText(m, q){
   if (!q) return { ok: true };
   const ql = q.toLowerCase(), has = s => String(s || "").toLowerCase().includes(ql);
@@ -348,7 +361,7 @@ function matchText(m, q){
 async function renderListBody(){
   const box = document.getElementById("listBody"); if (!box) return;
   const list = (await getAll()).sort((a, b) => b.createdAt - a.createdAt);
-  const open = list.reduce((n, m) => n + todosOf(m).filter((t, i) => !(m.todoDone || {})[i]).length, 0);
+  const open = list.reduce((n, m) => n + todosOf(m).filter(t => !isTodoDone(m, t)).length, 0);
   const tt = document.getElementById("tTodo"); if (tt) tt.textContent = open ? `할 일 ${open}` : "할 일";
   const q = listQuery;
   if (listTab === "meetings") {
@@ -365,7 +378,7 @@ async function renderListBody(){
     const items = [];
     list.forEach(m => todosOf(m).forEach((t, i) => {
       const task = typeof t === "string" ? t : t.task, owner = typeof t === "string" ? "" : t.owner, due = typeof t === "string" ? "" : t.due;
-      const done = !!(m.todoDone || {})[i];
+      const done = isTodoDone(m, t);
       if (q && ![task, owner, due, m.title].some(x => String(x || "").toLowerCase().includes(q.toLowerCase()))) return;
       items.push({ m, i, task, owner, due, done });
     }));
@@ -377,8 +390,7 @@ async function renderListBody(){
         <div class="sub">${[x.owner, x.due].filter(Boolean).map(esc).join(" · ")}${x.owner || x.due ? " · " : ""}${esc(x.m.title)}</div></div>
       </div>`).join("") : `<div class="empty">${q ? "찾는 할 일이 없어요." : "할 일이 없어요."}</div>`;
     box.querySelectorAll(".chk").forEach(b => b.onclick = async () => {
-      const m = await getM(b.dataset.id); m.todoDone = m.todoDone || {}; const i = b.dataset.i;
-      m.todoDone[i] = !m.todoDone[i]; await putM(m); renderListBody();
+      const m = await getM(b.dataset.id); toggleTodo(m, todosOf(m)[+b.dataset.i]); await putM(m); renderListBody();
     });
     box.querySelectorAll(".tgo").forEach(b => b.onclick = () => { detailTab = "summary"; go("detail", b.dataset.id); });
   }
@@ -526,7 +538,8 @@ async function openSegment(){
 }
 function startRecorder(stream){
   const mime = pickMime();
-  const opts = { audioBitsPerSecond: 64000 }; // 음질을 높여 받아쓰기 정확도 향상 if (mime) opts.mimeType = mime;
+  const opts = { audioBitsPerSecond: 64000 }; // 음질을 높여 받아쓰기 정확도 향상
+  if (mime) opts.mimeType = mime;
   let r; try { r = new MediaRecorder(stream, opts); } catch(e){ r = new MediaRecorder(stream); }
   rec.recorder = r; rec.chunks = []; rec.segElapsed = 0;
   r.ondataavailable = ev => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
@@ -537,7 +550,7 @@ function startRecorder(stream){
   rec.lastResume = Date.now(); rec.running = true;
 }
 async function rotateSegment(){
-  // 긴 회의는 40분마다 구간을 나눠 저장 (마이크는 그대로 켜 둔 채 녹음기만 새로 시작)
+  // 긴 회의는 20분(SEGMENT_SEC)마다 구간을 나눠 저장 (마이크는 그대로 켜 둔 채 녹음기만 새로 시작)
   if (rec._rotating) return; rec._rotating = true;
   try {
     const r = rec.recorder;
@@ -910,7 +923,10 @@ async function renderDetail(id){
     else body = `
       <div class="card sec"><h3>요약</h3><ul>${arr(s.summary).map(x => `<li>${esc(x)}</li>`).join("") || "<li>없음</li>"}</ul></div>
       <div class="card sec"><h3>결정사항</h3><ul>${arr(s.decisions).map(x => `<li>${esc(x)}</li>`).join("") || "<li>없음</li>"}</ul></div>
-      <div class="card sec"><h3>할 일</h3><ul>${arr(s.todos).map(t => typeof t === "string" ? `<li>${esc(t)}</li>` : `<li>${esc(t.task)}${t.owner ? ` <span class="sub">· ${esc(t.owner)}</span>` : ""}${t.due ? ` <span class="sub">· ${esc(t.due)}</span>` : ""}</li>`).join("") || "<li>없음</li>"}</ul></div>
+      <div class="card sec"><h3>할 일</h3>${todosOf(m).length ? todosOf(m).map((t, i) => {
+        const task = typeof t === "string" ? t : t.task, owner = typeof t === "string" ? "" : t.owner, due = typeof t === "string" ? "" : t.due, done = isTodoDone(m, t);
+        return `<div class="todo ${done ? "done" : ""}" style="padding:6px 0"><button class="chk" data-ti="${i}" aria-label="완료">${done ? "✓" : ""}</button><div style="flex:1"><div class="tt">${esc(task)}</div>${owner || due ? `<div class="sub">${[owner, due].filter(Boolean).map(esc).join(" · ")}</div>` : ""}</div></div>`;
+      }).join("") : "<ul><li>없음</li></ul>"}</div>
       ${arr(s.numbers).length ? `<div class="card sec"><h3>숫자 정보</h3><ul>${arr(s.numbers).map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}`;
   } else if (detailTab === "ask") {
     body = !(m.utterances && m.utterances.length) ? `<div class="empty">받아쓰기가 끝나면 이 회의에 대해 물어볼 수 있어요.</div>` : `
@@ -939,7 +955,7 @@ async function renderDetail(id){
     <div class="tabs"><button data-t="summary" class="${detailTab === "summary" ? "on" : ""}">AI 정리</button><button data-t="text" class="${detailTab === "text" ? "on" : ""}">받아쓰기</button><button data-t="ask" class="${detailTab === "ask" ? "on" : ""}">질문</button><button data-t="audio" class="${detailTab === "audio" ? "on" : ""}">녹음</button></div>
     ${body}
     <div class="row" style="margin-top:14px">
-      <button id="bCopy">복사</button><button id="bShare">공유</button>
+      <button id="bCopy">복사</button><button id="bShare">공유</button><button id="bShort">짧게 공유</button>
     </div>
     <div class="row" style="margin-top:10px">
       <button id="bRun" ${busy ? "disabled" : ""}>${needUpload ? (m.status === "error" ? "다시 올리기" : "받아쓰기 + 정리") : (m.utterances && m.utterances.length ? "다시 정리" : "받아쓰기 + 정리")}</button>
@@ -1043,6 +1059,11 @@ ${transcriptText(m)}`);
   }
   document.getElementById("bCopy").onclick = () => copyText(exportText(m));
   document.getElementById("bShare").onclick = () => { const text = exportText(m); if (navigator.share) navigator.share({ title: m.title, text }).catch(() => {}); else copyText(text); };
+  document.getElementById("bShort").onclick = () => { const text = exportShort(m); if (navigator.share) navigator.share({ text }).catch(() => {}); else copyText(text); };
+  // AI 정리 화면에서 바로 할 일 완료 표시
+  $app.querySelectorAll("[data-ti]").forEach(b => b.onclick = async () => {
+    const mm = await getM(id); toggleTodo(mm, todosOf(mm)[+b.dataset.ti]); await putM(mm); renderDetail(id);
+  });
   const hasText = !!(m.utterances && m.utterances.length);
   const bLocal = document.getElementById("bLocal");
   if (bLocal) bLocal.onclick = () => {
@@ -1073,12 +1094,99 @@ function exportText(m){
   if (m.summary) {
     t += `\n■ 요약\n` + arr(s.summary).map(x => "- " + x).join("\n");
     t += `\n\n■ 결정사항\n` + (arr(s.decisions).map(x => "- " + x).join("\n") || "- 없음");
-    t += `\n\n■ 할 일\n` + (arr(s.todos).map(x => typeof x === "string" ? "- " + x : `- ${x.task}${x.owner ? " / " + x.owner : ""}${x.due ? " / " + x.due : ""}`).join("\n") || "- 없음");
+    t += `\n\n■ 할 일\n` + (todosOf(m).map(x => (isTodoDone(m, x) ? "- (완료) " : "- ") + (typeof x === "string" ? x : `${x.task}${x.owner ? " / " + x.owner : ""}${x.due ? " / " + x.due : ""}`)).join("\n") || "- 없음");
     if (arr(s.numbers).length) t += `\n\n■ 숫자 정보\n` + arr(s.numbers).map(x => "- " + x).join("\n");
   }
   if (detailTab === "text" && m.utterances && m.utterances.length) t += `\n\n■ 받아쓰기\n` + transcriptText(m);
   return t;
 }
+// 카톡 등으로 보내기 좋은 짧은 정리: 핵심 3줄 + 결정사항 + 남은 할 일 (없는 항목은 뺌)
+function exportShort(m){
+  const s = m.summary || {}; const arr = v => Array.isArray(v) ? v : (v ? [v] : []);
+  let t = `[${m.title}] ${fmtDate(m.createdAt)}`;
+  if (!m.summary) return t + "\n아직 정리 전이에요.";
+  const sm = arr(s.summary).slice(0, 3); if (sm.length) t += "\n\n" + sm.map(x => "· " + x).join("\n");
+  const dc = arr(s.decisions); if (dc.length) t += "\n\n[결정]\n" + dc.map(x => "· " + x).join("\n");
+  const td = todosOf(m).filter(x => !isTodoDone(m, x));
+  if (td.length) t += "\n\n[할 일]\n" + td.map(x => typeof x === "string" ? "· " + x : `· ${x.task}${x.owner || x.due ? " (" + [x.owner, x.due].filter(Boolean).join(", ") + ")" : ""}`).join("\n");
+  return t;
+}
+
+/* ===== 백업·복원 ===== */
+// 파일 모양: "ECHOBK1\n" + 기록 길이(12자리) + "\n" + 기록(JSON) + 녹음 바이트들을 차례로 이어 붙임
+// (녹음을 글자로 바꾸지 않아서 파일이 작고, 큰 백업도 폰 메모리를 덜 씀)
+const BK_MAGIC = "ECHOBK1\n", BK_HEAD = 21;
+const BK_SETTINGS = ["mn_model", "mn_people", "mn_vocab", "mn_slang", "mn_extra", "mn_server"]; // Gemini 키·서버 비밀번호는 넣지 않음
+async function makeBackup(withAudio, onProg){
+  const ids = await req2p((await store("readonly")).getAllKeys());
+  const metas = [], parts = []; let offset = 0, missing = 0;
+  for (let n = 0; n < ids.length; n++) {
+    onProg && onProg(`백업 만드는 중… (${n + 1}/${ids.length})`);
+    const r = await req2p((await store("readonly")).get(ids[n])); if (!r) continue;
+    const segs = [];
+    for (const g of (r.segments || [])) {
+      if (!g) continue;
+      const info = { mime: g.mime || g.type || "", type: g.type || g.mime || "", duration: g.duration || 0 };
+      if (withAudio) {
+        let b = null;
+        try { if (g.buf) b = new Blob([g.buf]); else if (g.blob) b = new Blob([await g.blob.arrayBuffer()]); } catch(e){ b = null; }
+        if (b && b.size) { info.offset = offset; info.size = b.size; parts.push(b); offset += b.size; } else missing++;
+      }
+      segs.push(info);
+    }
+    metas.push(Object.assign({}, r, { segments: segs }));
+  }
+  const settingsOut = {}; BK_SETTINGS.forEach(k => { const v = localStorage.getItem(k); if (v !== null) settingsOut[k] = v; });
+  const jb = new Blob([JSON.stringify({ app: "echo", version: 1, exportedAt: Date.now(), withAudio, settings: settingsOut, meetings: metas })]);
+  const head = BK_MAGIC + String(jb.size).padStart(12, "0") + "\n";
+  return { blob: new Blob([head, jb, ...parts], { type: "application/octet-stream" }), count: metas.length, missing };
+}
+async function restoreBackup(file){
+  const head = await file.slice(0, BK_HEAD).text();
+  if (!head.startsWith(BK_MAGIC)) throw new Error("Echo 백업 파일이 아니에요.");
+  const jlen = parseInt(head.slice(8, 20), 10);
+  let data; try { data = JSON.parse(await file.slice(BK_HEAD, BK_HEAD + jlen).text()); } catch(e){ throw new Error("백업 파일이 손상됐어요."); }
+  const base = BK_HEAD + jlen;
+  if (data.settings && Object.keys(data.settings).length && confirm("백업에 있는 설정(참석자, 자주 나오는 단어, 현장 말, 서버 주소 등)도 불러올까요?\n지금 이 폰의 설정은 바뀌어요."))
+    Object.keys(data.settings).forEach(k => { if (BK_SETTINGS.includes(k)) localStorage.setItem(k, data.settings[k]); });
+  let added = 0, skipped = 0;
+  for (const meta of (data.meetings || [])) {
+    if (!meta || !meta.id) continue;
+    const local = await req2p((await store("readonly")).get(meta.id));
+    if (local && (local.updatedAt || 0) >= (meta.updatedAt || 0)) { skipped++; continue; } // 이 폰 것이 더 최신이면 그대로 둠
+    const segs = [];
+    for (const g of (meta.segments || [])) {
+      if (g.size == null) continue;
+      const buf = await file.slice(base + g.offset, base + g.offset + g.size).arrayBuffer();
+      segs.push({ mime: g.mime, type: g.type, duration: g.duration, buf });
+    }
+    const rec = Object.assign({}, meta, { segments: segs });
+    if (!segs.length && local && local.segments && local.segments.length) rec.segments = local.segments; // '기록만 백업'이면 이 폰에 있던 녹음은 남김
+    if (rec.status === "working") { rec.status = "error"; rec.error = "정리 도중에 백업된 회의예요. '다시 정리'를 눌러 주세요."; }
+    if (rec.status === "uploading" || rec.status === "recording") { rec.status = rec.segments.length ? "ready" : "error"; if (!rec.segments.length) rec.error = "녹음이 들어 있지 않은 백업이에요."; }
+    await req2p((await store("readwrite")).put(rec));
+    added++;
+  }
+  return { added, skipped };
+}
+async function saveFile(blob, name){
+  const f = new File([blob], name, { type: "application/octet-stream" });
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f], title: name }); return; }
+    catch(e){ if (e && e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+document.getElementById("restorePick").onchange = async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+  try {
+    toast("백업 불러오는 중…");
+    const r = await restoreBackup(f);
+    alert(`회의 ${r.added}개를 불러왔어요.` + (r.skipped ? `\n이 폰에 이미 있는 회의 ${r.skipped}개는 그대로 뒀어요.` : ""));
+    go("list");
+  } catch(err){ alert("백업을 불러오지 못했어요.\n" + err.message); }
+};
 
 /* ===== 4. 설정 ===== */
 function renderSettings(){
@@ -1107,7 +1215,11 @@ function renderSettings(){
     <label>AI 모델 이름 (보통 그대로 두세요)</label>
     <input id="sModel" value="${esc(settings.model)}">
     <button class="primary" id="bSave" style="width:100%;margin-top:18px">저장</button>
-    <p class="sub" style="margin-top:24px">무료 키를 쓰면 보낸 녹음이 구글 AI 개선에 쓰일 수 있어요. 민감한 회의는 주의하세요.<br>녹음과 기록은 이 아이폰의 Safari 안에만 저장돼요. Safari 방문 기록·데이터를 지우면 함께 지워지니, 중요한 회의는 공유 버튼으로 따로 보관하세요.</p>`;
+    <label style="margin-top:28px">백업</label>
+    <p class="sub" style="margin-top:0">폰을 바꾸거나 Safari 데이터를 지우기 전에 백업 파일을 만들어 '파일' 앱이나 구글 드라이브에 보관하세요. Gemini 키와 서버 비밀번호는 백업에 넣지 않아요.</p>
+    <div class="row"><button id="bBk">녹음까지 백업</button><button id="bBkLite">기록만 백업</button></div>
+    <button id="bRestore" style="width:100%;margin-top:10px">백업 불러오기</button>
+    <p class="sub" style="margin-top:24px">무료 키를 쓰면 보낸 녹음이 구글 AI 개선에 쓰일 수 있어요. 민감한 회의는 주의하세요.<br>녹음과 기록은 이 아이폰의 Safari 안에만 저장돼요. Safari 방문 기록·데이터를 지우면 함께 지워지니, 위 '백업'으로 가끔 백업 파일을 만들어 두세요.</p>`;
   document.getElementById("bBack").onclick = () => go("list");
   document.getElementById("bShow").onclick = () => { const i = document.getElementById("sKey"); i.type = i.type === "password" ? "text" : "password"; };
   const save = () => {
@@ -1129,6 +1241,26 @@ function renderSettings(){
     b.disabled = false;
   };
   document.getElementById("bSave").onclick = () => { save(); toast("저장했어요"); go("list"); };
+  // 백업은 두 번 눌러요: 처음엔 파일을 만들고, 다 되면 한 번 더 눌러 저장 (아이폰은 버튼을 누른 직후에만 저장 창을 열어 줘서)
+  const bkButton = (bid, withAudio, label) => {
+    const b = document.getElementById(bid); let ready = null;
+    b.onclick = async () => {
+      if (ready) { await saveFile(ready.blob, ready.name); return; }
+      b.disabled = true;
+      try {
+        const r = await makeBackup(withAudio, msg => b.textContent = msg);
+        if (!r.count) { b.textContent = label; b.disabled = false; return alert("백업할 회의가 없어요."); }
+        const d = new Date(), ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
+        ready = { blob: r.blob, name: `echo-백업-${ymd}${withAudio ? "" : "-기록만"}.echo` };
+        const sz = r.blob.size >= 1048576 ? (r.blob.size / 1048576).toFixed(1) + "MB" : Math.max(1, Math.round(r.blob.size / 1024)) + "KB";
+        b.textContent = `눌러서 저장 (${sz})`; b.classList.add("primary");
+        if (r.missing) alert(`녹음 ${r.missing}개는 이 폰에서 읽지 못해서 빼고 백업했어요. (기록은 다 들어 있어요)`);
+      } catch(e){ b.textContent = label; alert("백업을 만들지 못했어요.\n" + e.message); }
+      b.disabled = false;
+    };
+  };
+  bkButton("bBk", true, "녹음까지 백업"); bkButton("bBkLite", false, "기록만 백업");
+  document.getElementById("bRestore").onclick = () => document.getElementById("restorePick").click();
   document.getElementById("bTest").onclick = async () => {
     save(); const b = document.getElementById("bTest"); b.disabled = true; b.textContent = "확인 중…";
     try { const r = await generateRobust([{ text: '{"ok":true} 를 그대로 JSON으로 답해.' }]); b.textContent = r && r.ok ? "키가 잘 작동해요 ✓" : "응답은 왔어요 ✓"; }

@@ -217,15 +217,34 @@ function audioPart_(p) {
   return { file_data: { mime_type: f.mimeType || p.mime, file_uri: f.uri } };
 }
 
+// 회의 중 거친 말·욕설 때문에 막히지 않게 안전 필터를 끔 (앱과 같게)
+const SAFETY = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT'].map(c => ({ category: c, threshold: 'BLOCK_NONE' }));
+// 기본 모델이 바쁘거나(429·5xx), 없거나(404), 거부하면 이 모델들로 차례로 다시 시도 (앱과 같게)
+const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-flash-lite-latest'];
 function gemini_(parts) {
-  const r = fetch_('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent', {
+  const models = [MODEL].concat(FALLBACK_MODELS.filter(m => m !== MODEL));
+  let last;
+  for (let i = 0; i < models.length; i++) {
+    try { return geminiOnce_(parts, models[i]); }
+    catch (e) { last = e; if (!(e.blocked || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; }
+  }
+  throw last;
+}
+function geminiOnce_(parts, model) {
+  const r = fetch_('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
     method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': GEMINI_KEY },
-    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0, maxOutputTokens: 65536, responseMimeType: 'application/json' } })
+    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], safetySettings: SAFETY, generationConfig: { temperature: 0, maxOutputTokens: 65536, responseMimeType: 'application/json' } })
   });
   checkHttp_(r);
   const data = JSON.parse(r.getContentText());
   const cand = data.candidates && data.candidates[0];
-  if (!cand) throw new Error('AI가 답을 주지 않았어요.' + (data.promptFeedback && data.promptFeedback.blockReason ? ' (' + data.promptFeedback.blockReason + ')' : ''));
+  const empty = !(cand && cand.content && cand.content.parts && cand.content.parts.length);
+  const blockedBy = (data.promptFeedback && data.promptFeedback.blockReason) || (cand && empty && /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII|OTHER/.test(cand.finishReason || '') ? cand.finishReason : '');
+  if (!cand || blockedBy) {
+    // 다시 해도 같은 결과라 바로 오류로 표시 → 앱에서 '이 폰에서 다시 처리(4분씩)'로 거부된 구간만 건너뛸 수 있음
+    const e = new Error('AI가 답을 주지 않았어요.' + (blockedBy ? ' (' + blockedBy + ')' : ''));
+    e.blocked = true; e.permanent = true; throw e;
+  }
   if (cand.finishReason === 'MAX_TOKENS') { const e = new Error('녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 20분 단위로 나눠서 녹음해 주세요.'); e.permanent = true; throw e; }
   const text = ((cand.content && cand.content.parts) || []).filter(x => !x.thought && x.text).map(x => x.text).join('');
   return parseJson_(text);
