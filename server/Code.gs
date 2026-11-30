@@ -220,7 +220,7 @@ function audioPart_(p) {
 function gemini_(parts) {
   const r = fetch_('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent', {
     method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': GEMINI_KEY },
-    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0.2, maxOutputTokens: 65536, responseMimeType: 'application/json' } })
+    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0, maxOutputTokens: 65536, responseMimeType: 'application/json' } })
   });
   checkHttp_(r);
   const data = JSON.parse(r.getContentText());

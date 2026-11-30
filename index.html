@@ -705,7 +705,7 @@ async function generate(parts, model){
   const r = await gfetch(API_BASE + "/v1beta/models/" + encodeURIComponent(model || settings.model) + ":generateContent", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
-    body: JSON.stringify({ contents: [{ role: "user", parts }], safetySettings: SAFETY, generationConfig: { temperature: 0.2, maxOutputTokens: 65536, responseMimeType: "application/json" } })
+    body: JSON.stringify({ contents: [{ role: "user", parts }], safetySettings: SAFETY, generationConfig: { temperature: 0, maxOutputTokens: 65536, responseMimeType: "application/json" } })
   }, 2); // 바쁘면 오래 기다리지 않고 다른 모델로 넘어감
   const data = await r.json();
   const cand = data.candidates && data.candidates[0];
@@ -827,9 +827,10 @@ function tplTranscribe(){
 - 말하는 사람을 목소리로 구분해서 나눠 줘. 이름을 모르면 "참석자1", "참석자2" 처럼 적어.
 - 제조업(설비 제작, 기계, 전기, 배관, 용접, 가공) 현장의 업무 대화야. 전문 용어, 규격, 숫자(치수·수량·전압·금액)는 특히 정확하게 적어.
 {{#vocab}}- 자주 나오는 단어야. 비슷하게 들리면 이 철자 그대로 적어: {{vocab}}
-{{/vocab}}{{#slang}}- 현장에서 쓰는 말(일본어에서 온 말, 줄인 말)은 표준어로 바꾸지 말고 들리는 대로 적되, 바로 뒤 괄호에 표준어를 붙여. 예: 10메다(미터), 기스(흠집). 아래 목록을 참고하고, 목록에 없는 현장 말도 같은 방식으로 적어 (현장 말=표준어): {{slang}}
-{{/slang}}- 사투리나 억양이 센 말도 뜻을 살려 정확한 단어로 적어. 사투리 단어는 그대로 적되, 뜻이 헷갈릴 수 있으면 바로 뒤 괄호에 표준어를 붙여(예: 정구지(부추)).
-- 발음이 뭉개지거나 빠른 말은 앞뒤 문맥과 위 용어를 보고 가장 그럴듯한 단어로 적고, 확실하지 않은 단어 뒤에는 (?)를 붙여.
+{{/vocab}}{{#slang}}- 현장에서 쓰는 말(일본어에서 온 말, 줄인 말)은 표준어로 바꾸지 말고 들리는 대로 적되, 바로 뒤 괄호에 표준어를 붙여. 예: 10메다(미터), 기스(흠집). 아래 목록은 실제로 그 말이 들렸을 때 철자를 맞추는 용도야 (현장 말=표준어): {{slang}}
+{{/slang}}- 사투리나 억양이 센 말은 들린 그대로 적되, 뜻이 헷갈릴 수 있으면 바로 뒤 괄호에 표준어를 붙여.
+- 가장 중요한 규칙: 녹음에 실제로 들리는 말만 적어. 위 용어 목록이나 예시에 있는 단어로 대화를 만들어 내면 절대 안 돼. 말소리가 없거나 잡음만 있는 구간은 아무것도 적지 말고 건너뛰어. 녹음 끝부분이 조용하면 거기서 끝내.
+- 발음이 뭉개진 단어는 들린 소리에 가장 가깝게 적고 뒤에 (?)를 붙여. 한 문장 전체가 안 들리면 [안 들림]으로 적어.
 - 기계 소리, 공구 소리, 에어컨·환기 소리, 차 소리, 키보드·종이 소리 같은 배경 소음은 무시하고 사람 말소리만 적어. 멀리서 들리는 남의 대화도 적지 마.
 `, { vocab: settings.vocab, slang: settings.slang }) + `{{#attendees}}- 참석자 명단: {{attendees}}. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.
 {{/attendees}}{{#known}}- 앞 구간에서 쓴 화자 이름: {{known}}. 같은 사람이면 같은 이름을 그대로 써.
