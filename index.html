@@ -725,15 +725,15 @@ async function generate(parts, model){
   const blockedBy = (data.promptFeedback && data.promptFeedback.blockReason) || (cand && /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII|OTHER/.test(cand.finishReason || "") && !(cand.content && cand.content.parts && cand.content.parts.length) ? cand.finishReason : "");
   if (!cand || blockedBy) { const e = new Error("AI가 답을 주지 않았어요." + (blockedBy ? " (" + blockedBy + ")" : "")); e.blocked = true; throw e; }
   const text = ((cand.content && cand.content.parts) || []).filter(p => !p.thought && p.text).map(p => p.text).join("");
-  if (cand.finishReason === "MAX_TOKENS") throw new Error("녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 30~40분 단위로 나눠서 녹음해 주세요.");
-  return parseJSON(text);
+  if (cand.finishReason === "MAX_TOKENS") { const sv = salvageUtts(text); if (sv) return sv; const e = new Error("녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 30~40분 단위로 나눠서 녹음해 주세요."); e.badJson = true; throw e; }
+  try { return parseJSON(text); } catch(e){ const sv = salvageUtts(text); if (sv) return sv; e.badJson = true; throw e; }
 }
 // 거부당하면 다른 모델로 다시 시도
 async function generateRobust(parts){
   let last;
   for (const mdl of [settings.model, ...FALLBACK_MODELS.filter(x => x !== settings.model)]) {
     try { return await generate(parts, mdl); }
-    catch(e){ last = e; if (!(e.blocked || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; } // 거부·바쁨·사용량 초과면 다음 모델로
+    catch(e){ last = e; if (!(e.blocked || e.badJson || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; } // 거부·바쁨·사용량 초과면 다음 모델로
   }
   throw last;
 }
@@ -774,6 +774,16 @@ function playableURL(m, i){
     });
   }
   return playCache.urls[i];
+}
+// AI 답이 중간에 깨졌을 때 멀쩡한 말 항목만 골라 살림
+function salvageUtts(text){
+  const re = /\{\s*"speaker"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"time"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}/g;
+  const out = []; let mm; const un = x => { try { return JSON.parse('"' + x + '"'); } catch(e){ return x; } };
+  while ((mm = re.exec(String(text || "")))) out.push({ speaker: un(mm[1]), time: un(mm[2]), text: un(mm[3]) });
+  // 같은 말이 계속 반복되는 고장 난 답은 반복 부분을 버림
+  const res = []; let rep = 0;
+  for (const u of out) { const pv = res[res.length - 1]; if (pv && pv.text === u.text) { if (++rep >= 2) continue; } else rep = 0; res.push(u); }
+  return res.length ? { utterances: res } : null;
 }
 function parseJSON(text){
   let t = String(text || "").trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();

@@ -226,7 +226,7 @@ function gemini_(parts) {
   let last;
   for (let i = 0; i < models.length; i++) {
     try { return geminiOnce_(parts, models[i]); }
-    catch (e) { last = e; if (!(e.blocked || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; }
+    catch (e) { last = e; if (!(e.blocked || e.badJson || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; }
   }
   throw last;
 }
@@ -245,9 +245,21 @@ function geminiOnce_(parts, model) {
     const e = new Error('AI가 답을 주지 않았어요.' + (blockedBy ? ' (' + blockedBy + ')' : ''));
     e.blocked = true; e.permanent = true; throw e;
   }
-  if (cand.finishReason === 'MAX_TOKENS') { const e = new Error('녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 20분 단위로 나눠서 녹음해 주세요.'); e.permanent = true; throw e; }
   const text = ((cand.content && cand.content.parts) || []).filter(x => !x.thought && x.text).map(x => x.text).join('');
-  return parseJson_(text);
+  if (cand.finishReason === 'MAX_TOKENS') { const sv = salvageUtts_(text); if (sv) return sv; const e = new Error('녹음이 너무 길어서 한 번에 다 받아적지 못했어요. 20분 단위로 나눠서 녹음해 주세요.'); e.badJson = true; throw e; }
+  try { return parseJson_(text); } catch (e) { const sv = salvageUtts_(text); if (sv) return sv; e.badJson = true; throw e; }
+}
+// AI 답이 중간에 깨졌을 때 멀쩡한 말 항목만 골라 살림 (같은 말 반복은 버림)
+function salvageUtts_(text) {
+  const re = /\{\s*"speaker"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"time"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}/g;
+  const un = x => { try { return JSON.parse('"' + x + '"'); } catch (e) { return x; } };
+  const res = []; let m, rep = 0;
+  while ((m = re.exec(String(text || '')))) {
+    const u = { speaker: un(m[1]), time: un(m[2]), text: un(m[3]) }, pv = res[res.length - 1];
+    if (pv && pv.text === u.text) { if (++rep >= 2) continue; } else rep = 0;
+    res.push(u);
+  }
+  return res.length ? { utterances: res } : null;
 }
 function fetch_(url, opt) {
   opt.muteHttpExceptions = true;
