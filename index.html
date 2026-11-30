@@ -745,6 +745,23 @@ async function splitAudio(blob, chunkSec){
   }
   return out;
 }
+// 아이폰은 녹음기가 만든 m4a를 <audio>로 재생하면 1초만 나오고 멈추는 경우가 있어서,
+// 재생용으로는 녹음을 풀어서 WAV(16kHz)로 바꿔 씀. 회의를 열면 미리 만들어 둠.
+const playCache = { id: null, urls: [] };
+function playableURL(m, i){
+  if (playCache.id !== m.id) { playCache.urls.forEach(p => p && p.then(u => u && URL.revokeObjectURL(u)).catch(() => {})); playCache.id = m.id; playCache.urls = []; playCache.ready = []; }
+  if (!playCache.urls[i]) {
+    const prev = i > 0 ? playableURL(m, i - 1).catch(() => {}) : Promise.resolve(); // 한 번에 하나씩 (메모리 아끼려고)
+    playCache.urls[i] = prev.then(async () => {
+      const g = m.segments[i];
+      try { const pc = await splitAudio(g.blob, 1e7); if (pc && pc[0]) { const u = URL.createObjectURL(pc[0].blob); playCache.ready[i] = u; return u; } } catch(e){}
+      const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
+      let b; try { b = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ b = g.blob; }
+      const u = URL.createObjectURL(b); playCache.ready[i] = u; return u;
+    });
+  }
+  return playCache.urls[i];
+}
 function parseJSON(text){
   let t = String(text || "").trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
   try { return JSON.parse(t); }
@@ -940,10 +957,10 @@ async function renderDetail(id){
   // 아이폰 Safari는 저장소에서 꺼낸 녹음을 바로 재생하지 못하는 경우가 있어서, 내용을 새로 복사해서 재생
   const fresh = [];
   $app.querySelectorAll("audio[data-i]").forEach(async a => {
-    const i = +a.dataset.i, g = m.segments[i];
-    const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
-    try { fresh[i] = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ fresh[i] = g.blob; }
-    a.src = URL.createObjectURL(fresh[i]);
+    const i = +a.dataset.i;
+    a.insertAdjacentHTML("beforebegin", `<div class="sub prep" data-p="${i}">재생 준비 중…</div>`);
+    try { a.src = await playableURL(m, i); } catch(e){}
+    const pe = $app.querySelector(`.prep[data-p="${i}"]`); if (pe) pe.remove();
   });
   $app.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => {
     const g = m.segments[+b.dataset.dl]; const ext = /webm/.test(g.mime || "") ? "webm" : (/wav/.test(g.mime || "") ? "wav" : (/mpeg|mp3/.test(g.mime || "") ? "mp3" : "m4a"));
@@ -1005,17 +1022,18 @@ ${transcriptText(m)}`);
   // 받아쓰기 시간 누르면 그 부분부터 재생 (재생 준비를 미리 해 둬야 아이폰에서 바로 재생됨)
   const aj = document.getElementById("aJump");
   if (aj) {
-    const urls = [];
-    m.segments.forEach(async (g, i) => {
-      const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
-      let b; try { b = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ b = g.blob; }
-      urls[i] = URL.createObjectURL(b);
-      if (i === 0 && !aj.src) aj.src = urls[0];
-    });
+    const hint = aj.previousElementSibling;
+    m.segments.forEach((g, i) => playableURL(m, i).then(u => {
+      if (i === 0 && !aj.src) aj.src = u;
+      if (hint && playCache.ready.filter(Boolean).length >= m.segments.length) hint.textContent = "시간을 누르면 그 부분부터 들을 수 있어요.";
+    }).catch(() => {}));
+    if (hint && (playCache.ready || []).filter(Boolean).length < m.segments.length) hint.textContent = "재생 준비 중… (긴 녹음은 몇 초 걸려요)";
+    const urlsLive = () => playCache.ready || [];
     let cur = 0;
     $app.querySelectorAll(".tj").forEach(b => b.onclick = () => {
       let t = +b.dataset.t, i = 0;
       while (i < m.segments.length - 1 && t >= (m.segments[i].duration || 0)) { t -= m.segments[i].duration || 0; i++; }
+      const urls = urlsLive();
       if (!urls[i]) return toast("녹음을 준비하는 중이에요. 잠시 뒤 다시 눌러 주세요");
       const seek = () => { try { aj.currentTime = Math.max(0, t - 1); } catch(e){} const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); };
       if (cur !== i || !aj.src) { aj.src = urls[i]; cur = i; aj.addEventListener("loadedmetadata", seek, { once: true }); aj.load(); const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); }
