@@ -152,6 +152,8 @@ const settings = {
   set vocab(v){ localStorage.setItem("mn_vocab", v.trim()); },
   get slang(){ const v = localStorage.getItem("mn_slang"); return v === null ? DEFAULT_SLANG : v; },
   set slang(v){ localStorage.setItem("mn_slang", v.trim()); },
+  get noise(){ return localStorage.getItem("mn_noise") !== "0"; }, // 잡음 제거 (기본 켬)
+  set noise(v){ localStorage.setItem("mn_noise", v ? "1" : "0"); },
   get extra(){ return localStorage.getItem("mn_extra") || ""; },
   set extra(v){ localStorage.setItem("mn_extra", v); }
 };
@@ -647,7 +649,8 @@ async function startRecording(){
   renderRecord();
 }
 async function openSegment(){
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  // 에코 제거는 통화용(스피커 소리 지우기)이라 회의 녹음에선 목소리를 뭉개서 끔. 잡음 제거는 설정에서 (기본 켬). 작게 말하는 사람도 들리게 자동 음량은 켬
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: settings.noise, autoGainControl: true } });
   rec.stream = stream; rec.interrupted = false; rec.active = true;
   stream.getAudioTracks().forEach(t => {
     t.onended = () => markInterrupted("마이크가 꺼짐");
@@ -665,8 +668,8 @@ async function openSegment(){
 }
 function startRecorder(stream){
   const mime = pickMime();
-  // 32kbps 모노: Gemini는 소리를 16kbps로 낮춰서 듣기 때문에 받아쓰기 정확도는 그대로, 파일은 64kbps의 절반 → 올리기가 2배 빠름
-  const opts = { audioBitsPerSecond: 32000 };
+  // 48kbps 모노: 귀로 듣기엔 64kbps와 거의 같고 파일은 25% 작음 (받아쓰기 정확도는 음질 숫자보다 소리가 또렷한지가 중요)
+  const opts = { audioBitsPerSecond: 48000 };
   if (mime) opts.mimeType = mime;
   let r; try { r = new MediaRecorder(stream, opts); } catch(e){ r = new MediaRecorder(stream); }
   rec.recorder = r; rec.chunks = []; rec.segElapsed = 0;
@@ -884,11 +887,11 @@ async function generateRobust(parts, opt){
   throw last;
 }
 // 녹음을 4분짜리 작은 조각(WAV)으로 나눔 → 문제 있는 구간만 건너뛰고 나머지는 받아쓸 수 있게
-async function splitAudio(blob, chunkSec){
+async function splitAudio(blob, chunkSec, outRate = 16000){
   const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!Ctx) throw new Error("no audio");
   const buf = await blob.arrayBuffer();
-  const ctx = new Ctx(1, 16000, 16000);
+  const ctx = new Ctx(1, outRate, outRate); // 이 빠르기(Hz)로 풀어서 WAV로 만듦
   const ab = await new Promise((res, rej) => { const pr = ctx.decodeAudioData(buf, res, rej); if (pr && pr.then) pr.then(res, rej); });
   const rate = ab.sampleRate, n = ab.length, chs = ab.numberOfChannels;
   const ch0 = ab.getChannelData(0), ch1 = chs > 1 ? ab.getChannelData(1) : null;
@@ -916,7 +919,8 @@ function playableURL(m, i){
       if (playCache.ready !== ready) return null; // 그사이 다른 회의를 열었으면 안 만듦
       const g = m.segments[i];
       if (!g || !g.blob) return null;
-      try { const pc = await splitAudio(g.blob, 1e7); if (pc && pc[0]) { const u = URL.createObjectURL(pc[0].blob); ready[i] = u; return u; } } catch(e){}
+      // 듣기용은 24kHz (16kHz는 전화 음질처럼 먹먹함). 받아쓰기용 조각은 그대로 16kHz
+      try { const pc = await splitAudio(g.blob, 1e7, 24000); if (pc && pc[0]) { const u = URL.createObjectURL(pc[0].blob); ready[i] = u; return u; } } catch(e){}
       const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
       let b; try { b = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ b = g.blob; }
       const u = URL.createObjectURL(b); ready[i] = u; return u;
@@ -1457,6 +1461,8 @@ function renderSettings(){
     <p class="sub">받아쓰기에는 "10메다(미터)"처럼 들리는 대로 적고 괄호에 표준어를 붙여요. AI 정리는 표준어로 써요.</p>
     <label>정리할 때 추가로 부탁할 것 (선택)</label>
     <textarea id="sExtra" placeholder="예: 거래처 이름과 납기는 꼭 따로 적어 줘">${esc(settings.extra)}</textarea>
+    <label style="display:flex;align-items:center;gap:10px;color:var(--text);font-size:15px;margin-top:18px"><input type="checkbox" id="sNoise" ${settings.noise ? "checked" : ""} style="width:22px;height:22px;accent-color:var(--yellow);flex:none">녹음할 때 잡음 제거</label>
+    <p class="sub" style="margin-top:4px">기계 소리·에어컨 소리를 줄여요. 시끄러운 곳에선 켜 두세요. 조용한 회의실에서 목소리가 더 자연스럽길 원하면 꺼도 돼요.</p>
     <label>AI 모델 이름 (보통 그대로 두세요)</label>
     <input id="sModel" value="${esc(settings.model)}">
     <button class="primary" id="bSave" style="width:100%;margin-top:18px">저장</button>
@@ -1472,6 +1478,7 @@ function renderSettings(){
     settings.model = document.getElementById("sModel").value;
     settings.people = document.getElementById("sPeople").value.split(",").map(s => s.trim()).filter(Boolean);
     settings.extra = document.getElementById("sExtra").value.trim();
+    settings.noise = document.getElementById("sNoise").checked;
     settings.vocab = document.getElementById("sVocab").value;
     settings.slang = document.getElementById("sSlang").value;
     settings.server = document.getElementById("sServer").value;
