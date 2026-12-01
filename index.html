@@ -34,8 +34,13 @@ header .logo{letter-spacing:2px}
 .dtitle{font-size:25px;line-height:1.3;font-weight:700;letter-spacing:-.02em;margin:6px 0 4px;text-wrap:balance}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid transparent;border-radius:12px;padding:11px 14px;cursor:pointer}
 button:not([disabled]):active{background:#2E364A}
-button{transition:transform .12s ease-out,background-color .15s,opacity .15s;touch-action:manipulation}
-button:active{transform:scale(.98)}
+/* 누를 때 반응: 누르는 순간 살짝 눌리고 밝아졌다가, 떼면 부드럽게 튕겨 돌아옴 (아이폰에서도 보이게 JS로 .press 를 붙임) */
+button,.tgo{transition:transform .32s cubic-bezier(.22,1.4,.36,1),background-color .15s,opacity .15s,filter .2s;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+button.press,.tgo.press{transform:scale(.95);filter:brightness(1.18);transition-duration:.07s,.07s,.07s,.07s}
+.item.press,.card.press{transform:scale(.975)}
+.fab.press{transform:translateX(-50%) scale(.9);filter:brightness(1.25)}
+button.icon.press{transform:scale(.92);background:rgba(252,163,17,.14)}
+@media (prefers-reduced-motion:reduce){button.press,.tgo.press,.fab.press{transform:none}.fab.press{transform:translateX(-50%)}}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.18s;animation-timing-function:ease-out}
 @media (prefers-reduced-motion:reduce){::view-transition-old(root),::view-transition-new(root){animation:none}}
 .badge{transition:background-color .2s,color .2s}
@@ -60,7 +65,6 @@ label{display:block;font-size:14px;color:var(--sub);margin:14px 0 6px}
 .badge.err{background:var(--red-bg);color:var(--red)}
 .empty{text-align:center;color:var(--sub);padding:48px 12px}
 .fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));width:110px;height:56px;overflow:visible;border-radius:50%;background:none;border:none;color:var(--yellow);font-size:15px;font-weight:700;box-shadow:none;display:flex;align-items:center;justify-content:center;padding:0}
-.fab:active{transform:translateX(-50%) scale(.96)}
 .fab span{position:absolute;left:0;right:0;top:50%;margin-top:-.6em;text-align:center;font-family:Helvetica,Arial,sans-serif;font-weight:700;font-size:28px;line-height:1.2;letter-spacing:1.5px;color:var(--yellow);pointer-events:none}
 .fab .ring{animation:echoRing 5s ease-out infinite;opacity:0}
 @keyframes echoRing{0%{transform:scale(1);opacity:.5}65%{transform:scale(1.9);opacity:0}100%{transform:scale(1.9);opacity:0}}
@@ -249,6 +253,19 @@ async function delM(id){
 }
 
 /* ===== 공통 도우미 ===== */
+// 누름 표시: 손가락이 닿는 순간 .press 를 붙이고, 아주 짧게 눌러도 보이도록 최소 0.13초는 유지
+(() => {
+  let el = null, t0 = 0, timer = null;
+  const release = () => { if (!el) return; const e = el; el = null; clearTimeout(timer); timer = setTimeout(() => e.classList.remove("press"), Math.max(0, 130 - (Date.now() - t0))); };
+  document.addEventListener("pointerdown", ev => {
+    const b = ev.target.closest("button:not([disabled]), .tgo"); if (!b) return;
+    if (el && el !== b) el.classList.remove("press");
+    clearTimeout(timer); el = b; t0 = Date.now(); b.classList.add("press");
+  }, { passive: true });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(n => document.addEventListener(n, release, { passive: true }));
+  document.addEventListener("scroll", release, { passive: true }); // 스크롤하려고 댄 건 누름이 아님
+  document.addEventListener("touchstart", () => {}, { passive: true }); // 아이폰 Safari에서 :active 가 동작하게
+})();
 // 그린 아이콘 (글자 기호 대신 같은 굵기의 선으로)
 const IC = {
   back: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
