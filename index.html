@@ -22,7 +22,11 @@ header button.icon{color:var(--yellow)}
 #topfill{position:fixed;left:0;right:0;top:0;height:env(safe-area-inset-top);background:var(--navy);z-index:40}
 header h1{font-size:22px;font-weight:700;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
+button{transition:transform .12s ease-out,background-color .15s,opacity .15s;touch-action:manipulation}
 button:active{transform:scale(.98)}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.18s;animation-timing-function:ease-out}
+@media (prefers-reduced-motion:reduce){::view-transition-old(root),::view-transition-new(root){animation:none}}
+.badge{transition:background-color .2s,color .2s}
 button.primary{background:var(--yellow);border-color:var(--yellow);color:var(--navy);font-weight:700}
 button.danger{color:var(--red);border-color:var(--red)}
 button.icon{border:none;background:none;padding:8px;font-size:15px;color:var(--link)}
@@ -124,40 +128,100 @@ const settings = {
 };
 
 /* ===== 저장소 (IndexedDB) ===== */
+// 회의 기록(meetings)과 녹음(audio)을 따로 저장 → 목록·상태 확인·체크 같은 일은 가벼운 기록만 읽고 써서 화면이 안 버벅임
+// 사파리는 저장해 둔 Blob을 나중에 못 읽는 버그가 있어서, 녹음은 바이트(ArrayBuffer)로 바꿔 저장함
 let _db;
+const segMeta = g => { const o = Object.assign({}, g); delete o.blob; delete o.buf; o.type = (g && (g.type || (g.blob && g.blob.type) || g.mime)) || ""; return o; };
 function db(){
   if (_db) return Promise.resolve(_db);
   return new Promise((res, rej) => {
-    const r = indexedDB.open("meetingnote", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("meetings", { keyPath: "id" });
-    r.onsuccess = () => { _db = r.result; res(_db); };
+    const r = indexedDB.open("meetingnote", 2);
+    r.onupgradeneeded = ev => {
+      const d = r.result, tx = r.transaction;
+      if (!d.objectStoreNames.contains("meetings")) d.createObjectStore("meetings", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("audio")) d.createObjectStore("audio", { keyPath: "id" });
+      if (ev.oldVersion >= 1 && ev.oldVersion < 2) {
+        // 예전 저장 방식(기록 안에 녹음)을 나눔. 옮기지 못한 회의는 그대로 두고, 다음에 저장할 때 다시 옮김
+        const ms = tx.objectStore("meetings"), as = tx.objectStore("audio");
+        ms.openCursor().onsuccess = e => {
+          const c = e.target.result; if (!c) return;
+          const v = c.value;
+          if (v && v.segments && v.segments.some(g => g && (g.buf || g.blob))) {
+            try {
+              const pr = as.put({ id: v.id, data: v.segments.map(g => (g && (g.buf || g.blob)) || null) });
+              pr.onsuccess = () => { try { ms.put(Object.assign({}, v, { segments: v.segments.map(segMeta) })); } catch(err){} };
+              pr.onerror = ev2 => { ev2.preventDefault(); ev2.stopPropagation(); };
+            } catch(err){}
+          }
+          c.continue();
+        };
+      }
+    };
+    r.onsuccess = () => { _db = r.result; _db.onversionchange = () => { _db.close(); _db = null; }; res(_db); };
     r.onerror = () => rej(r.error);
+    r.onblocked = () => toast("다른 창에 열린 Echo를 닫아 주세요");
   });
 }
-async function store(mode){ return (await db()).transaction("meetings", mode).objectStore("meetings"); }
+async function store(mode, name = "meetings"){ return (await db()).transaction(name, mode).objectStore(name); }
 function req2p(r){ return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
-// 사파리는 저장해 둔 Blob을 나중에 못 읽는 버그가 있어서, 녹음은 바이트(ArrayBuffer)로 바꿔 저장함
+function txDone(tx){ return new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error("저장 취소됨")); }); }
+const _bufCache = new WeakMap();   // Blob → 바이트 (같은 녹음을 매번 다시 읽지 않게)
+const _saved = new WeakSet();      // 이미 저장소에 들어 있는 녹음 Blob
+const _audioCache = { id: null, blobs: null }; // 마지막으로 연 회의의 녹음 (탭을 바꿀 때마다 다시 읽지 않게)
+function toBlob(d, g){
+  if (!d) return null;
+  if (d instanceof Blob) { _saved.add(d); return d; }
+  const b = new Blob([d], { type: (g && (g.type || g.mime)) || "audio/mp4" }); _bufCache.set(b, d); _saved.add(b); return b;
+}
+// 기록만 (녹음 없음). 예전 방식으로 남은 회의는 녹음까지 붙여 줌 → 다음 저장 때 나눠 저장됨
 function thaw(m){
-  if (m) migrateTodoDone(m);
-  if (m && m.segments) m.segments = m.segments.map(g => (g && g.buf && !g.blob) ? (() => { const blob = new Blob([g.buf], { type: g.type || g.mime || "audio/mp4" }); _bufCache.set(blob, g.buf); return Object.assign({}, g, { blob, buf: undefined }); })() : g);
+  if (!m) return m;
+  migrateTodoDone(m);
+  if (m.segments) m.segments = m.segments.map(g => (g && g.buf && !g.blob) ? (() => { const blob = new Blob([g.buf], { type: g.type || g.mime || "audio/mp4" }); _bufCache.set(blob, g.buf); return Object.assign({}, g, { blob, buf: undefined }); })() : g);
   return m;
 }
-const _bufCache = new WeakMap(); // 같은 녹음을 매번 다시 읽지 않게
-async function freeze(m){
-  if (!m.segments || !m.segments.length) return m;
-  const segs = [];
-  for (const g of m.segments) {
-    if (g && g.blob && !g.buf) {
-      try { let buf = _bufCache.get(g.blob); if (!buf) { buf = await g.blob.arrayBuffer(); _bufCache.set(g.blob, buf); } segs.push(Object.assign({}, g, { blob: undefined, buf, type: g.blob.type || g.mime || "" })); }
-      catch(e){ segs.push(g); } // 이미 못 읽는 옛 녹음은 그대로 둠
-    } else segs.push(g);
-  }
-  return Object.assign({}, m, { segments: segs });
-}
 async function getAll(){ return (await req2p((await store("readonly")).getAll())).map(thaw); }
-async function getM(id){ return thaw(await req2p((await store("readonly")).get(id))); }
-async function putM(m){ m.updatedAt = Date.now(); const rec = await freeze(m); return req2p((await store("readwrite")).put(rec)); }
-async function delM(id){ return req2p((await store("readwrite")).delete(id)); }
+async function getMeta(id){ return thaw(await req2p((await store("readonly")).get(id))); }
+// 녹음까지 붙여서 (받아쓰기·올리기·재생할 때)
+async function getM(id){
+  const m = await getMeta(id);
+  if (!m || !m.segments || !m.segments.length || m.segments.every(g => g && g.blob)) return m;
+  let blobs = _audioCache.id === id && _audioCache.blobs && _audioCache.blobs.length === m.segments.length ? _audioCache.blobs : null;
+  if (!blobs) {
+    const a = await req2p((await store("readonly", "audio")).get(id));
+    blobs = m.segments.map((g, i) => toBlob(a && a.data && a.data[i], g));
+    _audioCache.id = id; _audioCache.blobs = blobs;
+  }
+  m.segments = m.segments.map((g, i) => (g && !g.blob && blobs[i]) ? Object.assign({}, g, { blob: blobs[i] }) : g);
+  return m;
+}
+async function putM(m){
+  m.updatedAt = Date.now();
+  const segs = m.segments || [];
+  // 새로 생긴 녹음이 있을 때만 녹음을 저장 (상태·체크·이름 바꾸기는 기록만 저장)
+  let audio = null;
+  if (segs.some(g => g && g.blob && !_saved.has(g.blob))) {
+    const data = [];
+    for (const g of segs) {
+      if (!g || !g.blob) { data.push(null); continue; }
+      try { let buf = _bufCache.get(g.blob); if (!buf) { buf = await g.blob.arrayBuffer(); _bufCache.set(g.blob, buf); } data.push(buf); }
+      catch(e){ data.push(g.blob); } // 이미 못 읽는 옛 녹음은 그대로 둠
+    }
+    audio = { id: m.id, data };
+  }
+  const rec = Object.assign({}, m, { segments: segs.map(g => g ? segMeta(g) : g) });
+  const tx = (await db()).transaction(audio ? ["meetings", "audio"] : ["meetings"], "readwrite");
+  tx.objectStore("meetings").put(rec);
+  if (audio) tx.objectStore("audio").put(audio);
+  await txDone(tx);
+  if (audio) { segs.forEach(g => g && g.blob && _saved.add(g.blob)); _audioCache.id = m.id; _audioCache.blobs = segs.map(g => (g && g.blob) || null); }
+}
+async function delM(id){
+  const tx = (await db()).transaction(["meetings", "audio"], "readwrite");
+  tx.objectStore("meetings").delete(id); tx.objectStore("audio").delete(id);
+  if (_audioCache.id === id) { _audioCache.id = null; _audioCache.blobs = null; }
+  return txDone(tx);
+}
 
 /* ===== 공통 도우미 ===== */
 function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
@@ -213,13 +277,16 @@ async function uploadToServer(id){
   const setProg = msg => { progress[id] = msg; const el = document.getElementById("prog"); if (el && current.arg === id) el.textContent = msg; };
   try {
     m.status = "uploading"; m.error = ""; await putM(m); refresh(id);
-    for (let i = 0; i < m.segments.length; i++) {
+    m.sentParts = m.sentParts || [];
+    const n = m.segments.length, tplT = tplTranscribe(), tplS = tplSummary(m.marks);
+    const todo = m.segments.map((g, i) => i).filter(i => !m.sentParts[i]); // 이미 올린 조각은 건너뜀
+    let done = n - todo.length;
+    const showProg = () => setProg(`녹음 올리는 중… (${done}/${n}) 잠깐만 기다려 주세요`);
+    showProg();
+    const sendOne = async i => {
       const g = m.segments[i];
-      m.sentParts = m.sentParts || [];
-      if (m.sentParts[i]) continue; // 이미 올린 조각은 건너뜀
-      setProg(`녹음 올리는 중… (${i + 1}/${m.segments.length}) 잠깐만 기다려 주세요`);
       const body = { id: m.id, title: m.titleAuto ? "" : m.title, titleAuto: !!m.titleAuto, attendees: m.attendees || "", createdAt: m.createdAt,
-        part: i, parts: m.segments.length, mime: geminiMime(g), duration: g.duration || 0, tplT: tplTranscribe(), tplS: tplSummary(m.marks), data: await blobToBase64(g.blob) };
+        part: i, parts: n, mime: geminiMime(g), duration: g.duration || 0, tplT, tplS, data: await blobToBase64(g.blob) };
       // 올리는 도중 화면이 꺼지거나 다른 앱으로 가서 끊기면, 앱으로 돌아왔을 때 자동으로 다시 올림
       for (let tries = 0; ; tries++) {
         const t0 = Date.now();
@@ -230,8 +297,13 @@ async function uploadToServer(id){
           throw e;
         }
       }
-      m.sentParts[i] = true; await putM(m);
-    }
+      m.sentParts[i] = true; done++; showProg();
+      await putM(m);
+    };
+    // 조각 2개씩 동시에 올림 (구글 쪽 처리 대기 시간이 겹쳐서 전체가 빨라짐)
+    let next = 0;
+    const lane = async () => { while (next < todo.length) await sendOne(todo[next++]); };
+    await Promise.all([lane(), lane()]);
     m.uploaded = true; m.status = "server"; m.server = { status: "queued" }; await putM(m);
     toast("올렸어요. 이제 화면을 꺼도 돼요");
     startPolling();
@@ -244,7 +316,7 @@ async function uploadToServer(id){
   }
 }
 async function serverRetry(id, onlySummary){
-  const m = await getM(id);
+  const m = await getMeta(id);
   try {
     await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {}, tplT: tplTranscribe(), tplS: tplSummary(m.marks),
       utterances: onlySummary && m.edited ? m.utterances : undefined });
@@ -257,13 +329,13 @@ async function serverRetry(id, onlySummary){
 }
 let syncing = false, lastSync = 0;
 async function syncServer(force){
-  if (!serverOn() || syncing || (!force && Date.now() - lastSync < 5000)) return;
+  if (!serverOn() || syncing || (!force && Date.now() - lastSync < 5000) || document.visibilityState !== "visible") return;
   syncing = true; lastSync = Date.now();
   const changed = new Set();
   try {
     const items = (await api("list")).items || [];
     for (const it of items) {
-      let m = await getM(it.id);
+      let m = await getMeta(it.id);
       if (m && !m.uploaded && !m.remoteOnly) continue; // 이 폰에서 올리는 중이거나 폰에서만 처리한 회의
       if (m && m.processedLocally) continue; // 서버 대신 이 폰에서 다시 처리한 회의
       if (!m) {
@@ -297,7 +369,7 @@ function startPolling(){
     if (document.visibilityState !== "visible") return;
     if (!(await getAll()).some(m => m.status === "server")) { clearInterval(pollTimer); pollTimer = null; return; }
     syncServer(true);
-  }, 15000);
+  }, 8000); // 정리 중인 회의가 있을 때만, 화면을 보고 있을 때만 8초마다 확인
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncServer(true); });
 
@@ -306,7 +378,13 @@ let current = { view: "list" };
 function go(view, arg){
   if (view !== "record" && rec.active) { if (!confirm("녹음 중이에요. 녹음을 끝내고 나갈까요?")) return; stopRecording(true); return; }
   current = { view, arg }; history.replaceState(null, "", "#" + view);
-  render(); window.scrollTo(0, 0);
+  smooth(() => render().then(() => window.scrollTo(0, 0)));
+}
+// 화면이 바뀔 때 새 화면을 다 그린 뒤 부드럽게 넘어감 (빈 화면이 번쩍이지 않게). 지원 안 하는 폰은 그냥 바로 바뀜
+function smooth(fn){
+  const run = () => Promise.resolve(fn()).catch(e => console.warn(e));
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return run();
+  try { return document.startViewTransition(run).finished.catch(() => {}); } catch(e){ return run(); }
 }
 async function render(){
   if (current.view === "list") return renderList();
@@ -390,7 +468,7 @@ async function renderListBody(){
         <div class="sub">${[x.owner, x.due].filter(Boolean).map(esc).join(" · ")}${x.owner || x.due ? " · " : ""}${esc(x.m.title)}</div></div>
       </div>`).join("") : `<div class="empty">${q ? "찾는 할 일이 없어요." : "할 일이 없어요."}</div>`;
     box.querySelectorAll(".chk").forEach(b => b.onclick = async () => {
-      const m = await getM(b.dataset.id); toggleTodo(m, todosOf(m)[+b.dataset.i]); await putM(m); renderListBody();
+      const m = await getMeta(b.dataset.id); toggleTodo(m, todosOf(m)[+b.dataset.i]); await putM(m); renderListBody();
     });
     box.querySelectorAll(".tgo").forEach(b => b.onclick = () => { detailTab = "summary"; go("detail", b.dataset.id); });
   }
@@ -520,7 +598,7 @@ async function startRecording(){
   renderRecord();
 }
 async function openSegment(){
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   rec.stream = stream; rec.interrupted = false; rec.active = true;
   stream.getAudioTracks().forEach(t => {
     t.onended = () => markInterrupted("마이크가 꺼짐");
@@ -538,7 +616,8 @@ async function openSegment(){
 }
 function startRecorder(stream){
   const mime = pickMime();
-  const opts = { audioBitsPerSecond: 64000 }; // 음질을 높여 받아쓰기 정확도 향상
+  // 32kbps 모노: Gemini는 소리를 16kbps로 낮춰서 듣기 때문에 받아쓰기 정확도는 그대로, 파일은 64kbps의 절반 → 올리기가 2배 빠름
+  const opts = { audioBitsPerSecond: 32000 };
   if (mime) opts.mimeType = mime;
   let r; try { r = new MediaRecorder(stream, opts); } catch(e){ r = new MediaRecorder(stream); }
   rec.recorder = r; rec.chunks = []; rec.segElapsed = 0;
@@ -714,11 +793,29 @@ async function uploadFile(blob, mime, onProg){
 // 회의 중 거친 말·욕설 때문에 막히지 않게 안전 필터를 끔
 const SAFETY = ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"].map(c => ({ category: c, threshold: "BLOCK_NONE" }));
 const FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-flash-lite-latest"];
-async function generate(parts, model){
+// 받아쓰기는 AI의 '생각' 단계를 꺼서 빠르게. 모델마다 끄는 방법이 달라서 차례로 시도하고 통한 방법을 기억함 (서버와 같게)
+const THINK_OFF = [{ thinkingBudget: 0 }, { thinkingLevel: "minimal" }, { thinkingLevel: "low" }];
+async function generateFast(parts, model){
+  const key = "mn_think_" + model, known = localStorage.getItem(key);
+  if (known === "none") return generate(parts, model);
+  const order = known != null ? [+known] : THINK_OFF.map((_, i) => i);
+  for (const k of order) {
+    try { const r = await generate(parts, model, THINK_OFF[k]); if (known == null) localStorage.setItem(key, String(k)); return r; }
+    catch(e){
+      if (!(e.status === 400 && /think/i.test(e.message + JSON.stringify(e.raw || "")))) throw e;
+      if (known != null) { localStorage.removeItem(key); return generateFast(parts, model); }
+    }
+  }
+  localStorage.setItem(key, "none");
+  return generate(parts, model);
+}
+async function generate(parts, model, thinking){
+  const gen = { temperature: 0, maxOutputTokens: 65536, responseMimeType: "application/json" };
+  if (thinking) gen.thinkingConfig = thinking;
   const r = await gfetch(API_BASE + "/v1beta/models/" + encodeURIComponent(model || settings.model) + ":generateContent", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
-    body: JSON.stringify({ contents: [{ role: "user", parts }], safetySettings: SAFETY, generationConfig: { temperature: 0, maxOutputTokens: 65536, responseMimeType: "application/json" } })
+    body: JSON.stringify({ contents: [{ role: "user", parts }], safetySettings: SAFETY, generationConfig: gen })
   }, 2); // 바쁘면 오래 기다리지 않고 다른 모델로 넘어감
   const data = await r.json();
   const cand = data.candidates && data.candidates[0];
@@ -729,11 +826,11 @@ async function generate(parts, model){
   try { return parseJSON(text); } catch(e){ const sv = salvageUtts(text); if (sv) return sv; e.badJson = true; throw e; }
 }
 // 거부당하면 다른 모델로 다시 시도
-async function generateRobust(parts){
+async function generateRobust(parts, opt){
   let last;
   for (const mdl of [settings.model, ...FALLBACK_MODELS.filter(x => x !== settings.model)]) {
-    try { return await generate(parts, mdl); }
-    catch(e){ last = e; if (!(e.blocked || e.badJson || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; } // 거부·바쁨·사용량 초과면 다음 모델로
+    try { return await (opt && opt.fast ? generateFast(parts, mdl) : generate(parts, mdl)); }
+    catch(e){ last = e; if (!(e.blocked || e.badJson || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; } // 거부·깨진 답·바쁨·사용량 초과면 다음 모델로
   }
   throw last;
 }
@@ -815,27 +912,37 @@ async function processMeeting(id, onlySummary){
         offset += (pieces && pieces.length) ? pieces.reduce((a, x) => a + x.dur, 0) : (seg.duration || 0);
       }
       total = jobs.length;
-      for (let j = 0; j < jobs.length; j++) {
+      // 첫 조각은 혼자 받아써서 화자 이름을 정하고, 나머지는 2개씩 동시에 (앞에서 나온 화자 이름을 알려 줌)
+      const results = new Array(jobs.length);
+      let finished = 0;
+      const showProg = () => setProg(`받아쓰는 중… (${finished}/${jobs.length}) 이 화면을 켜 두세요`);
+      const runJob = async j => {
         const jb = jobs[j];
-        setProg(`받아쓰는 중… (${j + 1}/${jobs.length}) 이 화면을 켜 두세요`);
         const audioPart = jb.blob.size <= INLINE_LIMIT
           ? { inline_data: { mime_type: jb.mime, data: await blobToBase64(jb.blob) } }
           : await uploadFile(jb.blob, jb.mime, setProg);
         let res;
-        try { res = await generateRobust([audioPart, { text: transcribePrompt(m, known) }]); }
+        try { res = await generateRobust([audioPart, { text: transcribePrompt(m, known.slice()) }], { fast: true }); }
         catch(e){
           if (!e.blocked) throw e;
           skipped++;
-          utts.push({ speaker: "⚠", time: jb.start, text: `[${fmtTime(jb.start)}~${fmtTime(jb.start + jb.dur)} 구간은 구글이 처리를 거부해서 받아쓰지 못했어요. 녹음 탭에서 들어 보세요.]` });
-          continue;
+          results[j] = [{ speaker: "⚠", time: jb.start, text: `[${fmtTime(jb.start)}~${fmtTime(jb.start + jb.dur)} 구간은 구글이 처리를 거부해서 받아쓰지 못했어요. 녹음 탭에서 들어 보세요.]` }];
+          finished++; showProg(); return;
         }
         const list = Array.isArray(res.utterances) ? res.utterances : (Array.isArray(res) ? res : []);
-        list.forEach(u => {
+        results[j] = list.map(u => {
           const spk = String(u.speaker || "참석자").trim();
           if (!known.includes(spk)) known.push(spk);
-          utts.push({ speaker: spk, time: jb.start + parseTimeStr(u.time), text: String(u.text || "").trim() });
+          return { speaker: spk, time: jb.start + parseTimeStr(u.time), text: String(u.text || "").trim() };
         });
-      }
+        finished++; showProg();
+      };
+      showProg();
+      if (jobs.length) await runJob(0);
+      let next = 1;
+      const lane = async () => { while (next < jobs.length) await runJob(next++); };
+      await Promise.all([lane(), lane()]);
+      results.forEach(r => r && utts.push(...r));
       if (total && skipped === total) throw new Error("구글이 모든 구간 처리를 거부했어요. 녹음 탭에서 녹음이 제대로 됐는지 들어 보세요.");
       if (skipped) toast(`${skipped}개 구간은 건너뛰고 나머지를 받아썼어요`);
       m.utterances = utts.filter(u => u.text);
@@ -975,7 +1082,7 @@ async function renderDetail(id){
     <button class="danger" id="bDel" style="width:100%;margin-top:24px">이 회의 삭제</button>`;
   document.getElementById("bBack").onclick = () => go("list");
   document.getElementById("bRename").onclick = async () => { const t = prompt("회의 제목", m.title); if (t && t.trim()) { m.title = t.trim(); m.titleAuto = false; await putM(m); renderDetail(id); } };
-  $app.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { detailTab = b.dataset.t; renderDetail(id); });
+  $app.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { if (detailTab === b.dataset.t) return; detailTab = b.dataset.t; smooth(() => renderDetail(id)); });
   $app.querySelectorAll(".spk").forEach(b => b.onclick = async () => {
     const old = b.dataset.s; const n = prompt(`'${speakerName(m, old)}'의 이름을 바꿔요 (이 사람이 말한 부분 전부 바뀌어요)`, speakerName(m, old));
     if (n && n.trim()) { m.speakerNames = m.speakerNames || {}; m.speakerNames[old] = n.trim(); await putM(m); renderDetail(id); }
@@ -1072,7 +1179,7 @@ ${transcriptText(m)}`);
   document.getElementById("bShort").onclick = () => { const text = exportShort(m); if (navigator.share) navigator.share({ text }).catch(() => {}); else copyText(text); };
   // AI 정리 화면에서 바로 할 일 완료 표시
   $app.querySelectorAll("[data-ti]").forEach(b => b.onclick = async () => {
-    const mm = await getM(id); toggleTodo(mm, todosOf(mm)[+b.dataset.ti]); await putM(mm); renderDetail(id);
+    const mm = await getMeta(id); toggleTodo(mm, todosOf(mm)[+b.dataset.ti]); await putM(mm); renderDetail(id);
   });
   const hasText = !!(m.utterances && m.utterances.length);
   const bLocal = document.getElementById("bLocal");
@@ -1133,18 +1240,20 @@ async function makeBackup(withAudio, onProg){
   for (let n = 0; n < ids.length; n++) {
     onProg && onProg(`백업 만드는 중… (${n + 1}/${ids.length})`);
     const r = await req2p((await store("readonly")).get(ids[n])); if (!r) continue;
+    const au = withAudio ? await req2p((await store("readonly", "audio")).get(ids[n])) : null;
     const segs = [];
-    for (const g of (r.segments || [])) {
+    for (const [gi, g] of (r.segments || []).entries()) {
       if (!g) continue;
       const info = { mime: g.mime || g.type || "", type: g.type || g.mime || "", duration: g.duration || 0 };
       if (withAudio) {
         let b = null;
-        try { if (g.buf) b = new Blob([g.buf]); else if (g.blob) b = new Blob([await g.blob.arrayBuffer()]); } catch(e){ b = null; }
+        const d = (au && au.data && au.data[gi]) || g.buf || g.blob;
+        try { if (d instanceof Blob) b = new Blob([await d.arrayBuffer()]); else if (d) b = new Blob([d]); } catch(e){ b = null; }
         if (b && b.size) { info.offset = offset; info.size = b.size; parts.push(b); offset += b.size; } else missing++;
       }
       segs.push(info);
     }
-    metas.push(Object.assign({}, r, { segments: segs }));
+    metas.push(Object.assign({}, r, { segments: segs.map(s => Object.assign({}, s)) }));
   }
   const settingsOut = {}; BK_SETTINGS.forEach(k => { const v = localStorage.getItem(k); if (v !== null) settingsOut[k] = v; });
   const jb = new Blob([JSON.stringify({ app: "echo", version: 1, exportedAt: Date.now(), withAudio, settings: settingsOut, meetings: metas })]);
@@ -1164,17 +1273,23 @@ async function restoreBackup(file){
     if (!meta || !meta.id) continue;
     const local = await req2p((await store("readonly")).get(meta.id));
     if (local && (local.updatedAt || 0) >= (meta.updatedAt || 0)) { skipped++; continue; } // 이 폰 것이 더 최신이면 그대로 둠
-    const segs = [];
+    const segs = [], bufs = [];
     for (const g of (meta.segments || [])) {
       if (g.size == null) continue;
-      const buf = await file.slice(base + g.offset, base + g.offset + g.size).arrayBuffer();
-      segs.push({ mime: g.mime, type: g.type, duration: g.duration, buf });
+      bufs.push(await file.slice(base + g.offset, base + g.offset + g.size).arrayBuffer());
+      segs.push({ mime: g.mime, type: g.type, duration: g.duration });
     }
     const rec = Object.assign({}, meta, { segments: segs });
-    if (!segs.length && local && local.segments && local.segments.length) rec.segments = local.segments; // '기록만 백업'이면 이 폰에 있던 녹음은 남김
+    const keepLocal = !segs.length && local && local.segments && local.segments.length; // '기록만 백업'이면 이 폰에 있던 녹음은 남김
+    if (keepLocal) rec.segments = local.segments;
     if (rec.status === "working") { rec.status = "error"; rec.error = "정리 도중에 백업된 회의예요. '다시 정리'를 눌러 주세요."; }
     if (rec.status === "uploading" || rec.status === "recording") { rec.status = rec.segments.length ? "ready" : "error"; if (!rec.segments.length) rec.error = "녹음이 들어 있지 않은 백업이에요."; }
-    await req2p((await store("readwrite")).put(rec));
+    const tx = (await db()).transaction(["meetings", "audio"], "readwrite");
+    tx.objectStore("meetings").put(rec);
+    if (bufs.length) tx.objectStore("audio").put({ id: rec.id, data: bufs });
+    else if (!keepLocal) tx.objectStore("audio").delete(rec.id);
+    await txDone(tx);
+    if (_audioCache.id === rec.id) { _audioCache.id = null; _audioCache.blobs = null; }
     added++;
   }
   return { added, skipped };

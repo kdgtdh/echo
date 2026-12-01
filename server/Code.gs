@@ -58,7 +58,12 @@ function upload_(r) {
   if (!b64) throw new Error('녹음 파일이 비어 있어요.');
   const bytes = Utilities.base64Decode(b64);
   const file = folder_().createFile(Utilities.newBlob(bytes, mime, id + '_' + (part + 1) + '.' + ext_(mime)));
-
+  // 앱이 조각을 동시에 올리므로, 회의 기록을 고치는 부분은 한 번에 하나씩
+  const res = withLock_(() => uploadJob_(r, id, part, parts, mime, file, bytes.length));
+  if (res.queued) kick_(); // 다 올라왔으면 1분 타이머를 기다리지 않고 바로 시작
+  return { ok: true, id: id, received: res.got, parts: parts };
+}
+function uploadJob_(r, id, part, parts, mime, file, size) {
   let job = readJob_(id);
   if (!job) {
     const created = Number(r.createdAt) || Date.now();
@@ -74,11 +79,12 @@ function upload_(r) {
   const old = job.parts[part];
   if (old && old.fileId) { try { DriveApp.getFileById(old.fileId).setTrashed(true); } catch (e) {} }
   job.expectedParts = parts;
-  job.parts[part] = { fileId: file.getId(), mime: mime, duration: Number(r.duration) || 0, size: bytes.length };
+  job.parts[part] = { fileId: file.getId(), mime: mime, duration: Number(r.duration) || 0, size: size };
   const got = job.parts.filter(Boolean).length;
-  if (got >= parts) Object.assign(job, { status: 'queued', step: 0, utterances: [], summary: null, error: '', attempts: 0, notBefore: 0 });
-  saveJob_(job);
-  return { ok: true, id: id, received: got, parts: parts };
+  const queued = got >= parts;
+  if (queued) Object.assign(job, { status: 'queued', step: 0, utterances: [], summary: null, error: '', attempts: 0, notBefore: 0 });
+  saveJob_(job, true);
+  return { got: got, queued: queued };
 }
 
 function list_() {
@@ -104,28 +110,48 @@ function retry_(r) {
   Object.assign(job, { status: onlySummary ? 'summarizing' : 'queued', step: 0, error: '', attempts: 0, notBefore: 0 });
   if (!onlySummary) { job.utterances = []; job.summary = null; }
   saveJob_(job);
+  kick_();
   return { ok: true };
 }
 function delete_(id) {
   const job = readJob_(id);
   if (job) {
     job.parts.filter(Boolean).forEach(p => { try { DriveApp.getFileById(p.fileId).setTrashed(true); } catch (e) {} });
-    const it = folder_().getFilesByName('job_' + id + '.json');
+    const name = 'job_' + String(id).replace(/[^\w-]/g, '') + '.json';
+    const it = folder_().getFilesByName(name);
     while (it.hasNext()) it.next().setTrashed(true);
+    forgetFile_(name);
   }
   withLock_(() => { const idx = readJson_('index.json') || {}; delete idx[id]; writeJson_('index.json', idx); });
   return { ok: true };
 }
 
-/* ===== 1분마다 실행: 받아쓰기·정리 ===== */
+/* ===== 받아쓰기·정리 (1분 타이머 + 올리자마자 바로 시작) ===== */
+// 올리기가 끝나면 몇 초 뒤 한 번만 도는 실행을 예약 → 1분 타이머를 기다리지 않음
+function kick_() {
+  try {
+    if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'kickQueue')) return; // 이미 예약됨
+    ScriptApp.newTrigger('kickQueue').timeBased().after(1000).create();
+  } catch (e) {} // 예약이 안 되면 1분 타이머가 대신 처리
+}
+function kickQueue() {
+  ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'kickQueue') ScriptApp.deleteTrigger(t); });
+  processQueue();
+}
 function processQueue() {
   if (P.getProperty('PENDING') !== '1') return;
-  const running = Number(P.getProperty('RUNNING') || 0);
-  if (running && Date.now() - running < 7 * 60 * 1000) return; // 앞 실행이 아직 도는 중
-  P.setProperty('RUNNING', String(Date.now()));
+  // 1분 타이머와 '바로 시작' 실행이 겹쳐도 하나만 돌게 (잠금 안에서 확인하고 표시)
+  const claimed = withLock_(() => {
+    const running = Number(P.getProperty('RUNNING') || 0);
+    if (running && Date.now() - running < 7 * 60 * 1000) return false; // 앞 실행이 아직 도는 중
+    P.setProperty('RUNNING', String(Date.now()));
+    return true;
+  });
+  if (!claimed) return;
   const start = Date.now();
+  let more = false;
   try {
-    while (Date.now() - start < 150 * 1000) { // 한 번 실행에 2분 30초 안쪽만 시작 (최대 6분 제한 대비)
+    for (;;) {
       const idx = readJson_('index.json') || {};
       const ids = Object.keys(idx).filter(k => ACTIVE.indexOf(idx[k].status) >= 0 && !(idx[k].notBefore > Date.now()))
         .sort((a, b) => idx[a].createdAt - idx[b].createdAt);
@@ -133,12 +159,16 @@ function processQueue() {
         if (!Object.keys(idx).some(k => ACTIVE.indexOf(idx[k].status) >= 0)) P.setProperty('PENDING', '0');
         return;
       }
+      // 한 번 실행은 최대 6분: 받아쓰기는 2분 30초 안쪽에서만 시작, 금방 끝나는 정리는 4분 안쪽이면 바로 이어서
+      const limit = idx[ids[0]].status === 'summarizing' ? 240 : 150;
+      if (Date.now() - start >= limit * 1000) { more = true; return; }
       const job = readJob_(ids[0]);
       if (!job) { withLock_(() => { const x = readJson_('index.json') || {}; delete x[ids[0]]; writeJson_('index.json', x); }); continue; }
       step_(job);
     }
   } finally {
     P.deleteProperty('RUNNING');
+    if (more) kick_(); // 남은 일은 다음 1분을 기다리지 않고 바로 이어서
   }
 }
 
@@ -155,7 +185,7 @@ function step_(job) {
       for (let k = 0; k < i; k++) offset += parts[k].duration || 0;
       const known = [];
       job.utterances.forEach(u => { if (known.indexOf(u.speaker) < 0) known.push(u.speaker); });
-      const res = gemini_([audioPart_(parts[i]), { text: transcribePrompt_(job, known) }]);
+      const res = gemini_([audioPart_(parts[i]), { text: transcribePrompt_(job, known) }], { fast: true });
       const list = Array.isArray(res.utterances) ? res.utterances : (Array.isArray(res) ? res : []);
       list.forEach(u => {
         const text = String(u.text || '').trim();
@@ -221,19 +251,39 @@ function audioPart_(p) {
 const SAFETY = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT'].map(c => ({ category: c, threshold: 'BLOCK_NONE' }));
 // 기본 모델이 바쁘거나(429·5xx), 없거나(404), 거부하면 이 모델들로 차례로 다시 시도 (앱과 같게)
 const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-flash-lite-latest'];
-function gemini_(parts) {
+function gemini_(parts, opt) {
   const models = [MODEL].concat(FALLBACK_MODELS.filter(m => m !== MODEL));
   let last;
   for (let i = 0; i < models.length; i++) {
-    try { return geminiOnce_(parts, models[i]); }
+    try { return opt && opt.fast ? geminiFast_(parts, models[i]) : geminiOnce_(parts, models[i]); }
     catch (e) { last = e; if (!(e.blocked || e.badJson || e.status === 404 || e.status === 429 || e.status >= 500)) throw e; }
   }
   throw last;
 }
-function geminiOnce_(parts, model) {
+// 받아쓰기는 들리는 대로 적기만 하면 되니 AI의 '생각' 단계를 꺼서 빠르게.
+// 모델마다 끄는 방법이 달라서 차례로 시도하고, 통한 방법을 기억해 둠
+const THINK_OFF = [{ thinkingBudget: 0 }, { thinkingLevel: 'minimal' }, { thinkingLevel: 'low' }];
+function geminiFast_(parts, model) {
+  const key = 'THINK_' + model;
+  const known = P.getProperty(key);
+  if (known === 'none') return geminiOnce_(parts, model);
+  const order = known != null ? [Number(known)] : THINK_OFF.map((_, i) => i);
+  for (let k = 0; k < order.length; k++) {
+    try { const res = geminiOnce_(parts, model, THINK_OFF[order[k]]); if (known == null) P.setProperty(key, String(order[k])); return res; }
+    catch (e) {
+      if (!(e.status === 400 && /think/i.test(e.message))) throw e; // 이 방법을 모르는 모델이면 다음 방법
+      if (known != null) { P.deleteProperty(key); return geminiFast_(parts, model); } // 모델이 바뀌었으면 다시 찾기
+    }
+  }
+  P.setProperty(key, 'none');
+  return geminiOnce_(parts, model);
+}
+function geminiOnce_(parts, model, thinking) {
+  const gen = { temperature: 0, maxOutputTokens: 65536, responseMimeType: 'application/json' };
+  if (thinking) gen.thinkingConfig = thinking;
   const r = fetch_('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
     method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': GEMINI_KEY },
-    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], safetySettings: SAFETY, generationConfig: { temperature: 0, maxOutputTokens: 65536, responseMimeType: 'application/json' } })
+    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], safetySettings: SAFETY, generationConfig: gen })
   });
   checkHttp_(r);
   const data = JSON.parse(r.getContentText());
@@ -279,7 +329,9 @@ function checkHttp_(r) {
   else if (code === 401 || code === 403) text = 'Gemini 키 권한 문제예요. (' + msg + ')';
   else if (code === 404) text = '모델 이름을 찾을 수 없어요. (' + msg + ')';
   else if (code >= 500) text = '구글 서버가 잠시 바빠요. 자동으로 다시 시도해요.';
-  const e = new Error(text); e.status = code; e.permanent = [400, 401, 403, 404].indexOf(code) >= 0; throw e;
+  const e = new Error(text); e.status = code; e.permanent = [400, 401, 403, 404].indexOf(code) >= 0;
+  if (code === 400 && /think/i.test(msg)) e.message = 'thinking: ' + msg; // 생각 끄기 설정을 모르는 모델 → 다른 방법으로
+  throw e;
 }
 function parseJson_(text) {
   let t = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
@@ -325,26 +377,40 @@ function summaryPrompt_(job) {
 }
 
 /* ===== 저장 ===== */
-function folder_() { return DriveApp.getFolderById(P.getProperty('FOLDER_ID')); }
-function readJson_(name) {
+// 드라이브에서 이름으로 찾기는 느려서, 한 번 찾은 파일은 ID를 기억해 두고 바로 엶
+let _folder = null;
+function folder_() { return _folder || (_folder = DriveApp.getFolderById(P.getProperty('FOLDER_ID'))); }
+function fileOf_(name) {
+  const key = 'FID_' + name, id = P.getProperty(key);
+  if (id) { try { const f = DriveApp.getFileById(id); if (!f.isTrashed()) return f; } catch (e) {} P.deleteProperty(key); }
   const it = folder_().getFilesByName(name);
-  return it.hasNext() ? JSON.parse(it.next().getBlob().getDataAsString('UTF-8')) : null;
+  if (!it.hasNext()) return null;
+  const f = it.next();
+  try { P.setProperty(key, f.getId()); } catch (e) {}
+  return f;
+}
+function forgetFile_(name) { try { P.deleteProperty('FID_' + name); } catch (e) {} }
+function readJson_(name) {
+  const f = fileOf_(name);
+  return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : null;
 }
 function writeJson_(name, obj) {
-  const f = folder_(), it = f.getFilesByName(name), s = JSON.stringify(obj);
-  if (it.hasNext()) it.next().setContent(s); else f.createFile(name, s, 'application/json');
+  const f = fileOf_(name), s = JSON.stringify(obj);
+  if (f) f.setContent(s);
+  else { const n = folder_().createFile(name, s, 'application/json'); try { P.setProperty('FID_' + name, n.getId()); } catch (e) {} }
 }
 function readJob_(id) { return readJson_('job_' + String(id).replace(/[^\w-]/g, '') + '.json'); }
-function saveJob_(job) {
+function saveJob_(job, locked) {
   job.updatedAt = Date.now();
   writeJson_('job_' + job.id + '.json', job);
-  withLock_(() => {
+  const upd = () => {
     const idx = readJson_('index.json') || {};
     idx[job.id] = { id: job.id, title: job.title, status: job.status, createdAt: job.createdAt, updatedAt: job.updatedAt,
       duration: job.parts.filter(Boolean).reduce((a, p) => a + (p.duration || 0), 0), error: job.error || '',
       notBefore: job.notBefore || 0, step: job.step || 0, parts: job.expectedParts };
     writeJson_('index.json', idx);
-  });
+  };
+  if (locked) upd(); else withLock_(upd); // 이미 잠금 안이면 다시 잠그지 않음
   if (ACTIVE.indexOf(job.status) >= 0) P.setProperty('PENDING', '1');
 }
 function withLock_(fn) {
