@@ -106,6 +106,7 @@ function retry_(r) {
   if (job.parts.filter(Boolean).length < job.expectedParts) return { ok: false, error: '녹음 파일이 다 올라오지 않았어요. 앱에서 다시 올려 주세요.' };
   // 앱에서 받아쓰기를 고쳤으면 고친 내용으로 다시 정리
   if (Array.isArray(r.utterances) && r.utterances.length) job.utterances = r.utterances.map(u => ({ speaker: String(u.speaker || ''), time: Number(u.time) || 0, text: String(u.text || '') }));
+  if (r.onlySummary) job.polished = true; // 이미 다듬었거나 사용자가 고친 받아쓰기는 다시 다듬지 않음
   const onlySummary = r.onlySummary && job.utterances && job.utterances.length;
   Object.assign(job, { status: onlySummary ? 'summarizing' : 'queued', step: 0, error: '', attempts: 0, notBefore: 0 });
   if (!onlySummary) { job.utterances = []; job.summary = null; }
@@ -177,7 +178,7 @@ function step_(job) {
   if (job.attempts > 4) return fail_(job, job.lastError || '여러 번 시도했지만 처리하지 못했어요. 앱에서 다시 정리를 눌러 주세요.');
   saveJob_(job); // 시도 횟수를 먼저 저장 (중간에 멈춰도 무한 반복 안 되게)
   try {
-    if (job.status === 'queued') { job.status = 'transcribing'; job.step = 0; job.utterances = []; }
+    if (job.status === 'queued') { job.status = 'transcribing'; job.step = 0; job.utterances = []; job.polished = false; }
     if (job.status === 'transcribing') {
       const parts = job.parts.filter(Boolean);
       const i = job.step || 0;
@@ -201,6 +202,11 @@ function step_(job) {
       return saveJob_(job);
     }
     if (job.status === 'summarizing') {
+      // 정리 전에 받아쓰기 다듬기 한 번 (구간 경계 실수·용어 철자·숫자 표기·화자 이름). 실패해도 정리는 계속
+      if (job.tplP && !job.polished && job.utterances.length) {
+        try { applyPolish_(job.utterances, gemini_([{ text: render_(job.tplP, { lines: polishLines_(job.utterances) }) }], { fast: true })); } catch (e) {}
+        job.polished = true; saveJob_(job);
+      }
       const s = gemini_([{ text: summaryPrompt_(job) }]);
       job.summary = s;
       if (job.titleAuto && s && s.title) job.title = String(s.title).slice(0, 40);
@@ -348,15 +354,21 @@ function parseJson_(text) {
 function applyTemplates_(job, r) {
   if (r.tplT) { job.tplT = String(r.tplT); try { P.setProperty('TPL_T', job.tplT); } catch (e) {} }
   if (r.tplS) { job.tplS = String(r.tplS); try { P.setProperty('TPL_S', job.tplS); } catch (e) {} }
+  if (r.tplP) { job.tplP = String(r.tplP); try { P.setProperty('TPL_P', job.tplP); } catch (e) {} }
   if (!job.tplT) job.tplT = P.getProperty('TPL_T') || '';
   if (!job.tplS) job.tplS = P.getProperty('TPL_S') || '';
+  if (!job.tplP) job.tplP = P.getProperty('TPL_P') || '';
 }
 function render_(tpl, v) {
   return tpl.replace(/\{\{#(\w+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (m, k, body) => v[k] ? body : '')
     .replace(/\{\{(\w+)\}\}/g, (m, k) => v[k] != null ? String(v[k]) : '');
 }
+// 앞 구간 마지막 몇 마디 (구간 경계에서 끊긴 문장·같은 사람을 이어서 알아보게)
+function prevText_(utts) {
+  return (utts || []).filter(u => u && u.text).slice(-3).map(u => u.speaker + ': ' + u.text).join(' / ').slice(0, 400);
+}
 function transcribePrompt_(job, known) {
-  if (job.tplT) return render_(job.tplT, { attendees: job.attendees || '', known: known.join(', ') });
+  if (job.tplT) return render_(job.tplT, { attendees: job.attendees || '', known: known.join(', '), prev: prevText_(job.utterances) });
   return '이 녹음은 한국어 회의(또는 통화)야. 들리는 말을 빠짐없이 그대로 받아적어 줘.\n규칙:\n' +
     '- 말하는 사람을 목소리로 구분해서 나눠 줘. 이름을 모르면 "참석자1", "참석자2" 처럼 적어.\n' +
     (job.attendees ? '- 참석자 명단: ' + job.attendees + '. 대화 내용(호칭, 자기소개 등)으로 누구인지 확실히 알 수 있을 때만 이 이름을 쓰고, 확실하지 않으면 "참석자N"으로 적어.\n' : '') +
@@ -374,6 +386,28 @@ function summaryPrompt_(job) {
     '다음 JSON 형식으로만 답해:\n' +
     '{"title":"내용을 대표하는 짧은 제목 (20자 이내)","summary":["핵심 내용을 3~7개 문장으로"],"decisions":["정해진 것. 없으면 빈 배열"],' +
     '"todos":[{"task":"할 일","owner":"담당자(모르면 빈 문자열)","due":"기한(모르면 빈 문자열)"}],"numbers":["언급된 금액·수량·치수·날짜 등 숫자 정보. 없으면 빈 배열"]}\n\n받아쓰기:\n' + tr;
+}
+
+function polishLines_(utts) { return utts.map((u, i) => i + '|' + u.speaker + '|' + fmtTime_(u.time) + '|' + u.text).join('\n'); }
+// AI가 고친 내용을 조심해서 적용 (앱과 같은 규칙): 줄 번호가 맞고, 길이가 너무 달라지지 않고, [통화] 표시가 그대로인 것만
+function applyPolish_(utts, res) {
+  if (!res || typeof res !== 'object') return 0;
+  let n = 0;
+  (Array.isArray(res.fixes) ? res.fixes : []).forEach(f => {
+    const i = Number(f && f.i), t = String((f && f.text) || '').trim();
+    if (!(i >= 0 && i < utts.length && i % 1 === 0) || !t) return;
+    const old = utts[i].text;
+    if (t === old || t.length < old.length * 0.5 || t.length > old.length * 1.6 + 10) return;
+    if (/^\[통화\]/.test(old) !== /^\[통화\]/.test(t)) return;
+    utts[i].text = t; n++;
+  });
+  const names = {}; utts.forEach(u => { names[u.speaker] = true; });
+  const sp = res.speakers && typeof res.speakers === 'object' ? res.speakers : {};
+  Object.keys(sp).forEach(a => {
+    const b = String(sp[a]);
+    if (a !== b && names[a] && names[b]) { utts.forEach(u => { if (u.speaker === a) u.speaker = b; }); n++; }
+  });
+  return n;
 }
 
 /* ===== 저장 ===== */
