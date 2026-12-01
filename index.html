@@ -905,19 +905,24 @@ async function splitAudio(blob, chunkSec){
   return out;
 }
 // 아이폰은 녹음기가 만든 m4a를 <audio>로 재생하면 1초만 나오고 멈추는 경우가 있어서,
-// 재생용으로는 녹음을 풀어서 WAV(16kHz)로 바꿔 씀. 회의를 열면 미리 만들어 둠.
+// 재생용으로는 녹음을 풀어서 WAV(16kHz)로 바꿔 씀. 필요한 구간만 만듦.
 const playCache = { id: null, urls: [] };
+let _prepQueue = Promise.resolve(); // 한 번에 한 구간씩만 풀기 (메모리 아끼려고). 앞 구간을 같이 풀지는 않음
 function playableURL(m, i){
   if (playCache.id !== m.id) { playCache.urls.forEach(p => p && p.then(u => u && URL.revokeObjectURL(u)).catch(() => {})); playCache.id = m.id; playCache.urls = []; playCache.ready = []; }
   if (!playCache.urls[i]) {
-    const prev = i > 0 ? playableURL(m, i - 1).catch(() => {}) : Promise.resolve(); // 한 번에 하나씩 (메모리 아끼려고)
-    playCache.urls[i] = prev.then(async () => {
+    const ready = playCache.ready;
+    const job = _prepQueue.then(async () => {
+      if (playCache.ready !== ready) return null; // 그사이 다른 회의를 열었으면 안 만듦
       const g = m.segments[i];
-      try { const pc = await splitAudio(g.blob, 1e7); if (pc && pc[0]) { const u = URL.createObjectURL(pc[0].blob); playCache.ready[i] = u; return u; } } catch(e){}
+      if (!g || !g.blob) return null;
+      try { const pc = await splitAudio(g.blob, 1e7); if (pc && pc[0]) { const u = URL.createObjectURL(pc[0].blob); ready[i] = u; return u; } } catch(e){}
       const type = /webm/.test(g.mime || g.blob.type || "") ? "audio/webm" : (g.blob.type || "audio/mp4").split(";")[0];
       let b; try { b = new Blob([await g.blob.arrayBuffer()], { type }); } catch(e){ b = g.blob; }
-      const u = URL.createObjectURL(b); playCache.ready[i] = u; return u;
+      const u = URL.createObjectURL(b); ready[i] = u; return u;
     });
+    _prepQueue = job.catch(() => {});
+    playCache.urls[i] = job;
   }
   return playCache.urls[i];
 }
@@ -1192,7 +1197,7 @@ async function renderDetail(id){
   $app.querySelectorAll("audio[data-i]").forEach(async a => {
     const i = +a.dataset.i;
     a.insertAdjacentHTML("beforebegin", `<div class="sub prep" data-p="${i}">재생 준비 중…</div>`);
-    try { a.src = await playableURL(m, i); } catch(e){}
+    try { const u = await playableURL(m, i); if (u) a.src = u; } catch(e){}
     const pe = $app.querySelector(`.prep[data-p="${i}"]`); if (pe) pe.remove();
   });
   $app.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => {
@@ -1256,22 +1261,37 @@ ${transcriptText(m)}`);
   const aj = document.getElementById("aJump");
   if (aj) {
     const hint = aj.previousElementSibling;
-    m.segments.forEach((g, i) => playableURL(m, i).then(u => {
-      if (i === 0 && !aj.src) aj.src = u;
-      if (hint && playCache.ready.filter(Boolean).length >= m.segments.length) hint.textContent = "시간을 누르면 그 부분부터 들을 수 있어요.";
-    }).catch(() => {}));
-    if (hint && (playCache.ready || []).filter(Boolean).length < m.segments.length) hint.textContent = "재생 준비 중… (긴 녹음은 몇 초 걸려요)";
-    const urlsLive = () => playCache.ready || [];
-    let cur = 0;
+    // 첫 구간만 미리 준비 (긴 회의의 모든 구간을 한꺼번에 풀면 아이폰 메모리가 모자라 화면이 다시 열림)
+    // 다른 구간은 그 시간을 누를 때 준비해서 이어서 재생
+    const ready = () => playCache.ready || [];
+    if (hint && !ready()[0]) hint.textContent = "재생 준비 중… (긴 녹음은 몇 초 걸려요)";
+    playableURL(m, 0).then(u => {
+      if (!aj.src && u) { aj.src = u; aj.preload = "auto"; aj.load(); } // 미리 불러 둬야 아이폰에서 바로 그 위치로 감
+      if (hint) hint.textContent = "시간을 누르면 그 부분부터 들을 수 있어요.";
+    }).catch(() => {});
+    let cur = 0, pending = null;
+    // 정한 위치로 옮기고 재생. 아이폰은 재생 전에 옮긴 위치를 무시할 때가 있어서, 재생이 시작되면 한 번 더 맞춤
+    const jump = (i, t) => {
+      const target = Math.max(0, t - 1), url = ready()[i];
+      if (cur !== i || !aj.src || aj.src !== url) { aj.src = url; cur = i; aj.preload = "auto"; aj.load(); }
+      const setPos = () => { try { if (Math.abs(aj.currentTime - target) > 1.5) aj.currentTime = target; } catch(e){} };
+      if (aj.readyState >= 1) setPos(); else aj.addEventListener("loadedmetadata", setPos, { once: true });
+      aj.addEventListener("playing", setPos, { once: true });
+      aj.addEventListener("canplay", setPos, { once: true });
+      const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {});
+    };
     $app.querySelectorAll(".tj").forEach(b => b.onclick = () => {
       let t = +b.dataset.t, i = 0;
       while (i < m.segments.length - 1 && t >= (m.segments[i].duration || 0)) { t -= m.segments[i].duration || 0; i++; }
-      const urls = urlsLive();
-      if (!urls[i]) return toast("녹음을 준비하는 중이에요. 잠시 뒤 다시 눌러 주세요");
-      const seek = () => { try { aj.currentTime = Math.max(0, t - 1); } catch(e){} const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); };
-      if (cur !== i || !aj.src) { aj.src = urls[i]; cur = i; aj.addEventListener("loadedmetadata", seek, { once: true }); aj.load(); const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); }
-      else if (aj.readyState >= 1) seek();
-      else { aj.addEventListener("loadedmetadata", seek, { once: true }); const pr = aj.play(); if (pr && pr.catch) pr.catch(() => {}); }
+      if (ready()[i]) { pending = null; return jump(i, t); }
+      // 아직 준비 안 된 구간: 지금 누른 김에 재생기를 깨워 두고(아이폰은 누를 때만 재생을 허락함), 준비되면 바로 재생
+      try { if (aj.src) { const p = aj.play(); if (p && p.then) p.then(() => { if (pending) aj.pause(); }).catch(() => {}); } } catch(e){}
+      pending = { i, t };
+      toast("그 부분 녹음을 준비하는 중이에요. 준비되면 바로 재생해요");
+      playableURL(m, i).then(() => {
+        if (!pending || pending.i !== i || !document.body.contains(aj)) return;
+        const p = pending; pending = null; jump(p.i, p.t);
+      }).catch(() => toast("이 구간 녹음을 열지 못했어요"));
     });
   }
   document.getElementById("bCopy").onclick = () => copyText(exportText(m));
