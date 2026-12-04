@@ -115,6 +115,13 @@ a{color:var(--link)}
 .markbtn{width:84px;height:84px;border-radius:50%;border:2px solid var(--yellow);background:none;color:var(--yellow);display:flex;flex-direction:column;align-items:center;justify-content:center;margin:0 auto 18px;font-size:13px}
 .markbtn .ic{width:28px;height:28px;fill:currentColor;stroke:none;margin-bottom:2px}
 .markbtn:active{background:var(--accent-bg)}
+.markrow{display:flex;justify-content:center;gap:32px;margin-bottom:18px}.markrow .markbtn{margin:0}
+.markbtn.memo .ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet-in{background:var(--bg);border-top:1px solid var(--line);width:100%;max-width:560px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+textarea.memo{min-height:240px;line-height:1.6;resize:none}
+.utt.quoted{background:var(--accent-bg);transition:background .2s}
+.utt{-webkit-touch-callout:none}
 .toast{position:fixed;left:50%;bottom:110px;transform:translate(-50%,8px);background:var(--yellow);color:var(--navy);font-weight:600;padding:10px 16px;border-radius:20px;font-size:14px;z-index:9;opacity:0;transition:opacity .2s,transform .25s cubic-bezier(.22,1,.36,1);pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.35);max-width:calc(100% - 32px)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 </style>
@@ -272,6 +279,7 @@ async function delM(id){
 const IC = {
   back: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   check: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  memo: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5l1-4.2L16.6 4.7a1.8 1.8 0 0 1 2.6 0l.1.1a1.8 1.8 0 0 1 0 2.6L8.7 18l-3.7 1.5zM14.5 6.8l2.7 2.7"/></svg>',
   star: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z"/></svg>',
 };
 function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
@@ -328,7 +336,7 @@ async function uploadToServer(id){
   try {
     m.status = "uploading"; m.error = ""; await putM(m); refresh(id);
     m.sentParts = m.sentParts || [];
-    const n = m.segments.length, tplT = tplTranscribe(), tplS = tplSummary(m.marks), tplP = tplPolish();
+    const n = m.segments.length, tplT = tplTranscribe(), tplS = tplSummary(m.marks, m.memo), tplP = tplPolish();
     const todo = m.segments.map((g, i) => i).filter(i => !m.sentParts[i]); // 이미 올린 조각은 건너뜀
     let done = n - todo.length;
     const showProg = () => setProg(`녹음 올리는 중… (${done}/${n}) 잠깐만 기다려 주세요`);
@@ -368,7 +376,7 @@ async function uploadToServer(id){
 async function serverRetry(id, onlySummary){
   const m = await getMeta(id);
   try {
-    await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {}, tplT: tplTranscribe(), tplS: tplSummary(m.marks), tplP: tplPolish(),
+    await api("retry", { id, onlySummary, speakerNames: onlySummary ? (m.speakerNames || {}) : {}, tplT: tplTranscribe(), tplS: tplSummary(m.marks, m.memo), tplP: tplPolish(),
       utterances: onlySummary && m.edited ? m.utterances : undefined });
     if (!onlySummary) { m.utterances = []; m.speakerNames = {}; m.summary = null; }
     m.processedLocally = false;
@@ -483,6 +491,7 @@ function matchText(m, q){
   const ql = q.toLowerCase(), has = s => String(s || "").toLowerCase().includes(ql);
   if (has(m.title) || has(m.attendees)) return { ok: true };
   if (m.summary && has(JSON.stringify(m.summary))) return { ok: true, hit: "정리에 있어요" };
+  if (has(m.memo)) { const line = String(m.memo).split("\n").find(has) || ""; return { ok: true, hit: "메모: " + line.trim() }; }
   const u = (m.utterances || []).find(x => has(x.text));
   if (u) return { ok: true, hit: fmtTime(u.time) + " " + u.text };
   return { ok: false };
@@ -578,7 +587,7 @@ let dimTimer = null;
 function setDim(on){ const d = document.getElementById("dim"); if (d) d.classList.toggle("hidden", !on); }
 function scheduleDim(sec){
   clearTimeout(dimTimer);
-  dimTimer = setTimeout(() => { if (rec.active && !rec.interrupted && current.view === "record") setDim(true); }, (sec || 8) * 1000);
+  dimTimer = setTimeout(() => { if (rec.active && !rec.interrupted && current.view === "record" && !document.getElementById("recMemo")) setDim(true); }, (sec || 8) * 1000);
 }
 // 검은 화면: 한 번 톡 = 원래 화면, 두 번 톡 = 중요 표시
 let dimTapT = 0, dimTapTimer = null;
@@ -594,8 +603,34 @@ function addMark(){
   rec.meeting.marks = rec.meeting.marks || []; rec.meeting.marks.push(t);
   putM(Object.assign({}, rec.meeting)).catch(() => {});
   toast(`★ ${fmtTime(t)} 중요 표시했어요`);
-  const mc = document.getElementById("markCount"); if (mc) mc.textContent = rec.meeting.marks.length ? `중요 표시 ${rec.meeting.marks.length}개` : "";
+  const mc = document.getElementById("markCount"); if (mc) mc.textContent = recCountText();
   const d = document.getElementById("dimTimer"); if (d) { d.style.color = "#FCA311"; setTimeout(() => d.style.color = "", 600); }
+}
+function recCountText(){
+  const m = rec.meeting || {}, nm = (m.marks || []).length, nn = (String(m.memo || "").match(/^\[\d+:\d{2}(?::\d{2})?\] /gm) || []).length;
+  return [nm ? `중요 표시 ${nm}개` : "", nn ? `메모 ${nn}개` : ""].filter(Boolean).join(" · ");
+}
+// 녹음 중 메모: 누른 순간의 녹음 시간을 붙여서 저장
+function openRecMemo(){
+  if (!rec.active || !rec.meeting || document.getElementById("recMemo")) return;
+  const t = Math.round(totalElapsed());
+  clearTimeout(dimTimer);
+  const box = document.createElement("div"); box.id = "recMemo"; box.className = "sheet";
+  box.innerHTML = `<div class="sheet-in"><div class="sub" style="margin-bottom:6px">${fmtTime(t)} 메모</div><textarea id="rmText" placeholder="예: 단가 다시 확인" style="min-height:110px"></textarea><div class="row" style="margin-top:10px"><button data-a="cancel">취소</button><button class="primary" data-a="save">저장</button></div></div>`;
+  document.body.appendChild(box);
+  const ta = box.querySelector("textarea"); setTimeout(() => ta.focus(), 50);
+  const close = () => { box.remove(); scheduleDim(10); };
+  box.querySelector('[data-a="cancel"]').onclick = close;
+  box.onclick = e => { if (e.target === box) close(); };
+  box.querySelector('[data-a="save"]').onclick = () => {
+    const v = ta.value.trim(); if (!v) return close();
+    if (!rec.meeting) return close();
+    const mm = rec.meeting;
+    mm.memo = (mm.memo && mm.memo.trim() ? mm.memo.replace(/\s+$/, "") + "\n" : "") + `[${fmtTime(t)}] ${v}`;
+    putM(Object.assign({}, mm)).catch(() => {});
+    const mc = document.getElementById("markCount"); if (mc) mc.textContent = recCountText();
+    toast("메모했어요"); close();
+  };
 }
 function renderRecord(){
   if (!rec.active) {
@@ -622,12 +657,12 @@ function renderRecord(){
     <div class="recstate" id="tState">${rec.interrupted ? "녹음이 멈췄어요. 아래 버튼으로 이어서 녹음하세요." : (paused ? "일시정지" : `<span class="dot"></span>녹음 중 · 화면을 켜 두세요`)}</div>
     ${rec.interrupted
       ? `<button class="primary" id="bResume2" style="width:100%;padding:16px;font-size:18px;margin-bottom:10px">이어서 녹음</button>`
-      : `<button class="markbtn" id="bMark">${IC.star}중요</button><p class="sub" id="markCount" style="text-align:center;margin:-10px 0 14px">${(rec.meeting.marks || []).length ? `중요 표시 ${rec.meeting.marks.length}개` : ""}</p><div class="row" style="margin-bottom:10px"><button id="bPause">${paused ? "다시 시작" : "일시정지"}</button></div>`}
+      : `<div class="markrow"><button class="markbtn" id="bMark">${IC.star}중요</button><button class="markbtn memo" id="bMemo">${IC.memo}메모</button></div><p class="sub" id="markCount" style="text-align:center;margin:-10px 0 14px">${recCountText()}</p><div class="row" style="margin-bottom:10px"><button id="bPause">${paused ? "다시 시작" : "일시정지"}</button></div>`}
     <button class="danger" id="bStop" style="width:100%;padding:16px;font-size:18px">녹음 끝내기</button>
     <p class="sub" style="text-align:center;margin-top:16px">${rec.meeting.segments.length ? `나눠 저장된 구간 ${rec.meeting.segments.length}개` : ""}</p>
     <pre class="sub" id="tLog" style="white-space:pre-wrap;font-family:inherit;margin-top:8px">${esc((rec.meeting.log || []).slice(-5).join("\n"))}</pre>`;
   if (rec.interrupted) document.getElementById("bResume2").onclick = resumeAfterInterrupt;
-  else { document.getElementById("bPause").onclick = togglePause; document.getElementById("bMark").onclick = () => { addMark(); scheduleDim(10); }; }
+  else { document.getElementById("bPause").onclick = togglePause; document.getElementById("bMark").onclick = () => { addMark(); scheduleDim(10); }; document.getElementById("bMemo").onclick = openRecMemo; }
   document.getElementById("bStop").onclick = () => stopRecording(false);
 }
 function totalElapsed(){
@@ -758,13 +793,16 @@ function togglePause(){
 async function stopRecording(goList){
   clearInterval(rec.tick); clearInterval(rec.saveTimer);
   if (!rec.interrupted) await closeSegment();
-  rec.active = false; rec.interrupted = false; wakeOff(); clearTimeout(dimTimer); setDim(false);
+  // 화면 켜 두기는 끄지 않고 이어서 올리기까지 유지 (끝난 뒤 버튼을 누른 순간이라 아이폰이 허락해 줌)
+  rec.active = false; rec.interrupted = false; clearTimeout(dimTimer); setDim(false);
+  const rm = document.getElementById("recMemo"); if (rm) rm.remove();
   const m = rec.meeting; rec.meeting = null;
   m.duration = rec.elapsedBefore; rec.elapsedBefore = 0;
   if (!m.segments.length) { await delM(m.id); toast("녹음된 내용이 없어요"); current = { view: "list" }; return render(); }
   m.status = "ready"; await putM(m);
   current = goList ? { view: "list" } : { view: "detail", arg: m.id }; render();
   autoProcess(m.id);
+  if (!Object.values(working).some(Boolean)) wakeOff();
 }
 document.addEventListener("visibilitychange", () => {
   if (rec.active) logRec(document.visibilityState === "visible" ? "앱으로 돌아옴" : "화면 꺼짐/다른 앱으로 이동");
@@ -1054,10 +1092,16 @@ function tplTranscribe(){
 다음 JSON 형식으로만 답해:
 {"utterances":[{"speaker":"참석자1","time":"0:05","text":"..."}]}`;
 }
-function tplSummary(marks){
+// 사용자가 직접 적은 메모 (서버 템플릿 문법과 섞이지 않게 중괄호는 바꾸고, 너무 길면 자름)
+function memoForAI(memo){ return String(memo || "").replace(/[{}]/g, m => m === "{" ? "(" : ")").trim().slice(0, 4000); }
+function tplSummary(marks, memo){
   return fillTpl(`아래는 한국어 회의 받아쓰기야.
 {{#marks}}사용자가 회의 중에 중요하다고 표시한 시점: {{marks}}. 이 시점 앞뒤 1분 안의 내용은 요약·결정사항·할 일에 빠짐없이 넣어.
-{{/marks}}`, { marks: (marks || []).map(fmtTime).join(", ") }) + `{{#title}} 회의 제목: {{title}}{{/title}}{{#attendees}} / 참석자: {{attendees}}{{/attendees}}
+{{/marks}}{{#memo}}사용자가 회의 중·후에 직접 적은 메모야. [분:초]는 녹음 시점이야. 받아쓰기와 함께 참고해서, 메모에 적힌 할 일·결정·숫자는 정리에 빠짐없이 넣어. 메모와 받아쓰기가 다르면 메모를 믿어.
+---메모 시작---
+{{memo}}
+---메모 끝---
+{{/memo}}`, { marks: (marks || []).map(fmtTime).join(", "), memo: memoForAI(memo) }) + `{{#title}} 회의 제목: {{title}}{{/title}}{{#attendees}} / 참석자: {{attendees}}{{/attendees}}
 제조업체(반응기·탱크 등 설비 제작) 직원이 업무 기록용으로 보는 정리야. 실제로 나온 내용만 쓰고, 없는 내용은 지어내지 마.
 "[통화]"로 시작하는 줄은 회의와 상관없는 전화 통화라서 요약·결정사항·할 일·숫자 정보에 넣지 마.
 제목·요약·결정사항·할 일·숫자 정보는 현장 말 대신 표준어로 써(예: 메다→미터, 기스→흠집, 시마이→마무리). 받아쓰기 괄호 안에 표준어가 있으면 그걸 써.
@@ -1129,7 +1173,7 @@ async function askAI(prompt){
 }
 function speakerName(m, s){ return (m.speakerNames && m.speakerNames[s]) || s; }
 function transcriptText(m){ return (m.utterances || []).map(u => `${speakerName(m, u.speaker)} (${fmtTime(u.time)}): ${u.text}`).join("\n"); }
-function summaryPrompt(m){ return fillTpl(tplSummary(m.marks), { title: m.titleAuto ? "" : m.title, attendees: m.attendees || "", transcript: transcriptText(m) }); }
+function summaryPrompt(m){ return fillTpl(tplSummary(m.marks, m.memo), { title: m.titleAuto ? "" : m.title, attendees: m.attendees || "", transcript: transcriptText(m) }); }
 
 /* ===== 3. 회의 결과 ===== */
 let detailTab = "summary";
@@ -1153,6 +1197,11 @@ async function renderDetail(id){
         return `<div class="todo ${done ? "done" : ""}" style="padding:6px 0"><button class="chk" data-ti="${i}" aria-label="완료">${done ? IC.check : ""}</button><div style="flex:1"><div class="tt">${esc(task)}</div>${owner || due ? `<div class="sub">${[owner, due].filter(Boolean).map(esc).join(" · ")}</div>` : ""}</div></div>`;
       }).join("") : "<ul><li>없음</li></ul>"}</div>
       ${arr(s.numbers).length ? `<div class="card sec"><h3>숫자 정보</h3><ul>${arr(s.numbers).map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}`;
+  } else if (detailTab === "memo") {
+    body = `
+      <p class="sub">자유롭게 적어요. 적는 대로 저장돼요. '다시 정리'를 누르면 AI가 이 메모도 같이 보고 정리해요.${m.utterances && m.utterances.length ? "<br>받아쓰기에서 말을 꾹 누르면 그 말이 여기로 들어와요." : ""}</p>
+      <textarea id="tMemo" class="memo" placeholder="예: 단가는 다음 주에 다시 확인&#10;[12:36] 견적서 금액 수정 필요">${esc(m.memo || "")}</textarea>
+      <div class="sub" id="memoSaved" style="text-align:right;min-height:18px"></div>`;
   } else if (detailTab === "ask") {
     body = !(m.utterances && m.utterances.length) ? `<div class="empty">받아쓰기가 끝나면 이 회의에 대해 물어볼 수 있어요.</div>` : `
       <p class="sub">이 회의 받아쓰기를 보고 답해요. 받아쓰기에 없는 내용은 없다고 말해요.</p>
@@ -1178,7 +1227,7 @@ async function renderDetail(id){
     ${!working[id] && m.status === "server" ? `<div class="progress">${esc(statusLabel(m))}…</div><div class="notice">구글에서 정리하고 있어요. 화면을 꺼도 되고, 끝난 뒤 앱을 열면 결과가 보여요.</div>` : ""}
     ${!working[id] && m.status === "error" ? `<div class="error">${esc(explainError(m.error))}</div>` : ""}
     ${!working[id] && m.status === "recording" ? `<div class="notice">녹음 도중 앱이 닫혀서 그때까지 녹음된 부분만 저장됐어요.</div>` : ""}
-    <div class="tabs"><button data-t="summary" class="${detailTab === "summary" ? "on" : ""}">AI 정리</button><button data-t="text" class="${detailTab === "text" ? "on" : ""}">받아쓰기</button><button data-t="ask" class="${detailTab === "ask" ? "on" : ""}">질문</button><button data-t="audio" class="${detailTab === "audio" ? "on" : ""}">녹음</button></div>
+    <div class="tabs"><button data-t="summary" class="${detailTab === "summary" ? "on" : ""}">AI 정리</button><button data-t="text" class="${detailTab === "text" ? "on" : ""}">받아쓰기</button><button data-t="memo" class="${detailTab === "memo" ? "on" : ""}">메모</button><button data-t="ask" class="${detailTab === "ask" ? "on" : ""}">질문</button><button data-t="audio" class="${detailTab === "audio" ? "on" : ""}">녹음</button></div>
     ${body}
     <div class="acts">
       <button id="bCopy">복사</button><button id="bShare">공유</button><button id="bShort">짧게 공유</button>
@@ -1190,6 +1239,40 @@ async function renderDetail(id){
     ${m.segments.length && !busy && (m.status === "error" || onServer) ? `<button id="bLocal" style="width:100%;margin-top:10px">이 폰에서 다시 처리 (4분씩 나눠서)</button><p class="sub" style="margin-top:4px">구글이 거부한 구간만 건너뛰고 나머지를 받아써요. 설정에 Gemini 키가 있어야 하고, 끝날 때까지 화면을 켜 두세요.</p>` : ""}
     <button class="danger" id="bDel" style="width:100%;margin-top:24px">이 회의 삭제</button>`;
   document.getElementById("bBack").onclick = () => go("list");
+  // 메모: 적는 대로 저장 (최신 기록을 다시 읽어서 메모만 바꿈)
+  const tMemo = document.getElementById("tMemo");
+  if (tMemo) {
+    const fit = () => { tMemo.style.height = "auto"; tMemo.style.height = Math.max(240, tMemo.scrollHeight + 4) + "px"; };
+    fit();
+    let mt = null;
+    const saveMemo = async () => { mt = null; const cur = await getMeta(id); if (!cur) return; cur.memo = tMemo.value; m.memo = tMemo.value; await putM(cur); const el = document.getElementById("memoSaved"); if (el) el.textContent = "저장됨"; };
+    tMemo.oninput = () => { fit(); const el = document.getElementById("memoSaved"); if (el) el.textContent = "저장 중…"; clearTimeout(mt); mt = setTimeout(saveMemo, 600); };
+    tMemo.onblur = () => { if (mt) { clearTimeout(mt); saveMemo(); } };
+  }
+  // 받아쓰기에서 말을 꾹 누르면 메모에 인용
+  let lpFired = false;
+  $app.querySelectorAll(".utt").forEach(row => {
+    let lp = null, sx = 0, sy = 0;
+    const cancel = () => { clearTimeout(lp); lp = null; };
+    row.addEventListener("pointerdown", e => {
+      if (e.target.closest("button") || row.querySelector("textarea")) return;
+      sx = e.clientX; sy = e.clientY; lpFired = false; cancel();
+      lp = setTimeout(async () => {
+        lp = null; lpFired = true;
+        const u = m.utterances[+row.dataset.ui]; if (!u) return;
+        const cur = await getMeta(id); if (!cur) return;
+        const line = `[${fmtTime(u.time)}] ${speakerName(m, u.speaker)}: ${u.text.replace(/^\[통화\]\s*/, "")}`;
+        cur.memo = (cur.memo && cur.memo.trim() ? cur.memo.replace(/\s+$/, "") + "\n\n" : "") + "> " + line + "\n";
+        m.memo = cur.memo; await putM(cur);
+        try { navigator.vibrate && navigator.vibrate(15); } catch(e){}
+        row.classList.add("quoted"); setTimeout(() => row.classList.remove("quoted"), 700);
+        toast("메모에 넣었어요 (메모 탭)");
+      }, 550);
+    });
+    row.addEventListener("pointermove", e => { if (lp && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel(); });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(t => row.addEventListener(t, cancel));
+    row.addEventListener("contextmenu", e => e.preventDefault());
+  });
   document.getElementById("bRename").onclick = async () => { const t = prompt("회의 제목", m.title); if (t && t.trim()) { m.title = t.trim(); m.titleAuto = false; await putM(m); renderDetail(id); } };
   $app.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { if (detailTab === b.dataset.t) return; detailTab = b.dataset.t; smooth(() => renderDetail(id)); });
   $app.querySelectorAll(".spk").forEach(b => b.onclick = async () => {
@@ -1212,6 +1295,7 @@ async function renderDetail(id){
   });
   // 받아쓰기 글 고치기 → 새로 생긴 단어는 용어 목록에 넣을지 물어봄
   $app.querySelectorAll(".utext").forEach(el => el.onclick = () => {
+    if (lpFired) { lpFired = false; return; }
     if (el.querySelector("textarea")) return;
     const ui = +el.dataset.ui, old = m.utterances[ui].text;
     el.innerHTML = `<textarea style="min-height:70px;margin-top:6px">${esc(old)}</textarea><div class="row" style="margin-top:6px"><button class="primary" data-a="save">저장</button><button data-a="cancel">취소</button></div>`;
@@ -1338,6 +1422,7 @@ function exportText(m){
     t += `\n\n■ 할 일\n` + (todosOf(m).map(x => (isTodoDone(m, x) ? "- (완료) " : "- ") + (typeof x === "string" ? x : `${x.task}${x.owner ? " / " + x.owner : ""}${x.due ? " / " + x.due : ""}`)).join("\n") || "- 없음");
     if (arr(s.numbers).length) t += `\n\n■ 숫자 정보\n` + arr(s.numbers).map(x => "- " + x).join("\n");
   }
+  if (m.memo && m.memo.trim()) t += `\n\n■ 메모\n` + m.memo.trim();
   if (detailTab === "text" && m.utterances && m.utterances.length) t += `\n\n■ 받아쓰기\n` + transcriptText(m);
   return t;
 }
