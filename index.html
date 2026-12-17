@@ -118,6 +118,10 @@ a{color:var(--link)}
 .markrow{display:flex;justify-content:center;gap:32px;margin-bottom:18px}.markrow .markbtn{margin:0}
 .markbtn.memo .ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet-in.scroll{max-height:88vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+ol.guide{padding-left:20px;margin:0;line-height:1.6}ol.guide li{margin-bottom:12px}ol.guide u{text-decoration:none;background:var(--accent-bg);color:var(--yellow);padding:0 4px;border-radius:4px}
+.gfield{display:flex;gap:10px;align-items:baseline;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin-top:6px;font-size:14px}.gfield span{font-family:ui-monospace,Menlo,monospace;color:var(--yellow);min-width:52px}.gfield b{font-weight:500}
+.gcopy{margin-top:6px;padding:7px 12px;font-size:13px;border:1px solid var(--yellow);color:var(--yellow);background:none}
 .sheet-in{background:var(--bg);border-top:1px solid var(--line);width:100%;max-width:560px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
 textarea.memo{min-height:240px;line-height:1.6;resize:none}
 .utt.quoted{background:var(--accent-bg);transition:background .2s}
@@ -453,11 +457,62 @@ async function render(){
 
 /* ===== 1. 회의 목록 ===== */
 let listTab = "meetings", listQuery = "";
+// 녹음 가져오기: 파일에서 고르기 / 음성 메모에서 바로 보내기(단축어)
+function openSheet(html){
+  const box = document.createElement("div"); box.className = "sheet";
+  box.innerHTML = `<div class="sheet-in scroll">${html}</div>`;
+  document.body.appendChild(box);
+  box.onclick = e => { if (e.target === box || e.target.closest("[data-close]")) box.remove(); };
+  return box;
+}
+function openImportSheet(){
+  const box = openSheet(`
+    <h3 style="margin:0 0 12px">녹음 가져오기</h3>
+    <button class="primary" id="impFile" style="width:100%">파일에서 고르기</button>
+    <p class="sub" style="margin:6px 2px 16px">'파일' 앱에 있는 녹음을 골라요. 여러 개를 고르면 이름 순서대로 이어서 한 회의가 돼요.</p>
+    <button id="impMemo" style="width:100%">음성 메모에서 바로 보내기 설정</button>
+    <p class="sub" style="margin:6px 2px 16px">한 번만 설정하면 음성 메모 → 공유 → <b>Echo로 보내기</b> 한 번으로 끝나요. 화면을 켜 둘 필요도 없어요.</p>
+    <button data-close style="width:100%">닫기</button>`);
+  box.querySelector("#impFile").onclick = () => { box.remove(); document.getElementById("filePick").click(); };
+  box.querySelector("#impMemo").onclick = () => { box.remove(); openShortcutGuide(); };
+}
+function openShortcutGuide(){
+  if (!serverOn()) {
+    const b = openSheet(`<h3 style="margin:0 0 10px">음성 메모에서 바로 보내기</h3><p>이 기능은 처리 서버가 연결돼 있어야 해요. <b>설정</b>에서 처리 서버 주소와 서버 비밀번호를 먼저 넣어 주세요.</p><div class="row" style="margin-top:12px"><button data-close>닫기</button><button class="primary" id="gSet">설정 열기</button></div>`);
+    b.querySelector("#gSet").onclick = () => { b.remove(); go("settings"); };
+    return;
+  }
+  const f = (k, v) => `<div class="gfield"><span>${k}</span><b>${esc(v)}</b></div>`;
+  const box = openSheet(`
+    <h3 style="margin:0 0 4px">음성 메모에서 바로 보내기</h3>
+    <p class="sub" style="margin:0 0 12px">아이폰 <b>단축어</b> 앱에서 한 번만 만들면 돼요. (5분)</p>
+    <ol class="guide">
+      <li><b>단축어</b> 앱 → 오른쪽 위 <b>+</b> → 맨 위 이름을 <b>Echo로 보내기</b>로 바꿔요.</li>
+      <li>아래 <b>ⓘ</b>(또는 이름 옆 ⌄ → 세부사항) → <b>공유 시트에서 보기</b> 켜기 → 받는 항목은 <b>파일</b>, <b>미디어</b>만 남겨요.</li>
+      <li><b>동작 추가</b> → <b>Base64 인코딩</b> 검색해서 추가 → 입력이 <b>단축어 입력</b>인지 확인 → 화살표(›)를 눌러 <b>줄 바꿈: 없음</b>.</li>
+      <li><b>동작 추가</b> → <b>URL 콘텐츠 가져오기</b> 추가 → URL 자리에 아래 <b>서버 주소</b>를 붙여넣어요.
+        <button class="gcopy" data-copy="server">서버 주소 복사</button></li>
+      <li>그 동작의 화살표(›)를 눌러 <b>방법: POST</b>, <b>요청 본문: JSON</b>으로 바꾸고, <b>새로운 필드 추가 → 텍스트</b>로 아래 6개를 넣어요. (왼쪽이 키, 오른쪽이 값)
+        ${f("token", "서버 비밀번호")}<button class="gcopy" data-copy="token">서버 비밀번호 복사</button>
+        ${f("action", "upload")}${f("source", "shortcut")}${f("mime", "audio/mp4")}
+        <div class="gfield"><span>title</span><b>값 칸을 누르고 키보드 위 <u>단축어 입력</u> 선택 → 다시 눌러 <u>이름</u>으로 바꾸기</b></div>
+        <div class="gfield"><span>data</span><b>값 칸을 누르고 키보드 위 <u>Base64로 인코딩됨</u> 선택</b></div></li>
+      <li><b>동작 추가</b> → <b>알림 보기</b> → 내용에 <b>Echo로 보냈어요</b> 쓰고, 뒤에 <u>URL의 콘텐츠</u>를 넣어 두면 실패했을 때 이유가 보여요.</li>
+      <li>오른쪽 위 <b>완료</b>.</li>
+    </ol>
+    <div class="card sub" style="margin:12px 0">
+      <b style="color:var(--text)">쓰는 법</b><br>음성 메모에서 녹음 → <b>⋯ → 공유 → Echo로 보내기</b>. "Echo로 보냈어요 {"ok":true…}"가 뜨면 끝이에요. 구글에서 받아쓰고 정리한 뒤, 나중에 Echo를 열면 목록에 와 있어요.<br><br>
+      1시간이 넘는 긴 녹음은 한 번에 보내다 실패할 수 있어요. 그럴 땐 '파일에 저장' 뒤 <b>파일에서 고르기</b>를 써 주세요.<br>
+      서버 비밀번호를 바꾸면 단축어의 token 값도 바꿔야 해요.
+    </div>
+    <button data-close class="primary" style="width:100%">닫기</button>`);
+  box.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copyText(b.dataset.copy === "server" ? settings.server : settings.token));
+}
 async function renderList(){
   const noKey = !settings.key && !serverOn();
   $app.innerHTML = `
     <header><h1 class="logo">ECHO</h1>
-      <button class="icon" id="bImport">파일 가져오기</button>
+      <button class="icon" id="bImport">녹음 가져오기</button>
       <button class="icon" id="bSet">설정</button></header>
     ${noKey ? `<div class="notice">처음이시면 <b>설정</b>에서 Gemini API 키를 먼저 넣어 주세요. 키가 없어도 녹음은 돼요.</div>` : ""}
     <input class="search" id="iSearch" type="search" placeholder="회의 전체에서 찾기" value="${esc(listQuery)}">
@@ -467,7 +522,7 @@ async function renderList(){
     <button class="fab" id="bRec" aria-label="녹음 시작"><span class="ring">ECHO</span><span class="core">ECHO</span></button>`;
   document.getElementById("bRec").onclick = () => go("record");
   document.getElementById("bSet").onclick = () => go("settings");
-  document.getElementById("bImport").onclick = () => document.getElementById("filePick").click();
+  document.getElementById("bImport").onclick = openImportSheet;
   const si = document.getElementById("iSearch"); let st;
   si.oninput = () => { clearTimeout(st); st = setTimeout(() => { listQuery = si.value.trim(); renderListBody(); }, 200); };
   $app.querySelectorAll(".ltabs button").forEach(b => b.onclick = () => { listTab = b.dataset.l; $app.querySelectorAll(".ltabs button").forEach(x => x.classList.toggle("on", x === b)); renderListBody(); });
