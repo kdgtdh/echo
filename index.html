@@ -115,6 +115,7 @@ a{color:var(--link)}
 .markbtn{width:84px;height:84px;border-radius:50%;border:2px solid var(--yellow);background:none;color:var(--yellow);display:flex;flex-direction:column;align-items:center;justify-content:center;margin:0 auto 18px;font-size:13px}
 .markbtn .ic{width:28px;height:28px;fill:currentColor;stroke:none;margin-bottom:2px}
 .markbtn:active{background:var(--accent-bg)}
+.wakebadge{margin-top:8px;font-size:13px;font-weight:600}.wakebadge.on{color:var(--green)}.wakebadge.off{color:var(--red)}
 .markrow{display:flex;justify-content:center;gap:32px;margin-bottom:18px}.markrow .markbtn{margin:0}
 .markbtn.memo .ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center}
@@ -633,14 +634,35 @@ function keepAwakeVideo(on){
 }
 async function wakeOn(){
   keepAwakeVideo(true);
-  try { if ("wakeLock" in navigator && !rec.wake) { rec.wake = await navigator.wakeLock.request("screen"); rec.wake.addEventListener("release", () => rec.wake = null); } } catch(e){}
+  try { if ("wakeLock" in navigator && !rec.wake) { rec.wake = await navigator.wakeLock.request("screen"); rec.wake.addEventListener("release", () => { rec.wake = null; wakeBadge(); }); } } catch(e){ rec.wakeErr = String(e && e.name || e); }
+  wakeBadge();
 }
-function wakeOff(){ try { rec.wake && rec.wake.release(); } catch(e){} rec.wake = null; keepAwakeVideo(false); }
+function wakeOff(){ try { rec.wake && rec.wake.release(); } catch(e){} rec.wake = null; keepAwakeVideo(false); wakeBadge(); }
+// 화면 고정이 실제로 걸렸는지 보여 줌. 안 걸렸으면 화면을 한 번 누르면 다시 걸림(아이폰은 누를 때만 허락하는 경우가 있음)
+function wakeBadge(){
+  const el = document.getElementById("wakeBadge"); if (!el) return;
+  const ok = !!rec.wake;
+  el.className = "wakebadge " + (ok ? "on" : "off");
+  el.textContent = ok ? "화면 고정 켜짐 ✓" : "화면 고정이 풀렸어요 — 화면을 한 번 눌러 주세요";
+}
+// 버튼을 누른 그 순간에 화면 고정을 새로 받음 (아이폰은 누르는 순간에만 확실히 허락함)
+function regrabWake(){
+  keepAwakeVideo(true);
+  try {
+    if (!("wakeLock" in navigator)) return;
+    const old = rec.wake;
+    navigator.wakeLock.request("screen").then(w => {
+      rec.wake = w; w.addEventListener("release", () => { if (rec.wake === w) rec.wake = null; wakeBadge(); });
+      try { old && old !== w && old.release(); } catch(e){}
+      wakeBadge();
+    }).catch(e => { rec.wakeErr = String(e && e.name || e); wakeBadge(); });
+  } catch(e){}
+}
 // 올리기·정리 중에는 화면이 저절로 꺼지지 않게 계속 붙잡아 둠
 // (아이폰은 화면을 누를 때만 다시 켜 두기를 허락하는 경우가 있어서, 누를 때마다·몇 초마다 다시 확인)
 const busyNow = () => rec.active || Object.values(working).some(Boolean);
-["pointerdown", "touchstart"].forEach(t => document.addEventListener(t, () => { if (busyNow() && (!rec.wake || (keepVideo && keepVideo.paused))) wakeOn(); }, { passive: true, capture: true }));
-setInterval(() => { if (document.visibilityState === "visible" && busyNow() && (!rec.wake || (keepVideo && keepVideo.paused))) wakeOn(); }, 5000);
+["pointerdown", "touchstart", "click"].forEach(t => document.addEventListener(t, () => { if (busyNow() && (!rec.wake || (keepVideo && keepVideo.paused))) regrabWake(); }, { passive: true, capture: true }));
+setInterval(() => { if (document.visibilityState === "visible" && busyNow() && (!rec.wake || (keepVideo && keepVideo.paused))) wakeOn(); wakeBadge(); }, 5000);
 
 /* 녹음 중 화면을 검게 덮어 배터리·발열 줄이기 (웹앱은 실제 밝기를 못 바꿔서, 검은 화면으로 대신함) */
 let dimTimer = null;
@@ -723,7 +745,7 @@ function renderRecord(){
     <pre class="sub" id="tLog" style="white-space:pre-wrap;font-family:inherit;margin-top:8px">${esc((rec.meeting.log || []).slice(-5).join("\n"))}</pre>`;
   if (rec.interrupted) document.getElementById("bResume2").onclick = resumeAfterInterrupt;
   else { document.getElementById("bPause").onclick = togglePause; document.getElementById("bMark").onclick = () => { addMark(); scheduleDim(10); }; document.getElementById("bMemo").onclick = openRecMemo; }
-  document.getElementById("bStop").onclick = () => stopRecording(false);
+  document.getElementById("bStop").onclick = () => { regrabWake(); stopRecording(false); };
 }
 function totalElapsed(){
   let seg = rec.segElapsed;
@@ -1283,7 +1305,7 @@ async function renderDetail(id){
     <div class="dnav" style="padding-top:6px"><button class="icon" id="bBack">${IC.back}목록</button><button class="icon" id="bRename">이름 바꾸기</button></div>
     <h1 class="dtitle" id="hTitle">${esc(m.title)}</h1>
     <div class="sub" style="margin-bottom:6px">${fmtDate(m.createdAt)} · ${fmtTime(m.duration || 0)}${m.attendees ? " · " + esc(m.attendees) : ""}</div>
-    ${working[id] ? `<div class="progress" id="prog">${esc(progress[id] || "준비 중…")}</div><div class="notice">${m.status === "uploading" ? "화면이 저절로 꺼지지 않게 고정해 뒀어요. 올리기가 끝날 때까지 전원 버튼을 누르거나 다른 앱으로 넘어가지만 마세요." : "화면이 저절로 꺼지지 않게 고정해 뒀어요. 정리가 끝날 때까지 전원 버튼을 누르거나 다른 앱으로 넘어가지만 마세요. 넘어가면 멈췄다가, 돌아오면 이어서 해요."}</div>` : ""}
+    ${working[id] ? `<div class="progress" id="prog">${esc(progress[id] || "준비 중…")}</div><div class="notice">${m.status === "uploading" ? "올리기가 끝날 때까지 전원 버튼을 누르거나 다른 앱으로 넘어가지만 마세요." : "정리가 끝날 때까지 전원 버튼을 누르거나 다른 앱으로 넘어가지만 마세요. 넘어가면 멈췄다가, 돌아오면 이어서 해요."}<div id="wakeBadge" class="wakebadge"></div></div>` : ""}
     ${!working[id] && m.status === "server" ? `<div class="progress">${esc(statusLabel(m))}…</div><div class="notice">구글에서 정리하고 있어요. 화면을 꺼도 되고, 끝난 뒤 앱을 열면 결과가 보여요.</div>` : ""}
     ${!working[id] && m.status === "error" ? `<div class="error">${esc(explainError(m.error))}</div>` : ""}
     ${!working[id] && m.status === "recording" ? `<div class="notice">녹음 도중 앱이 닫혀서 그때까지 녹음된 부분만 저장됐어요.</div>` : ""}
@@ -1299,6 +1321,7 @@ async function renderDetail(id){
     ${m.segments.length && !busy && (m.status === "error" || onServer) ? `<button id="bLocal" style="width:100%;margin-top:10px">이 폰에서 다시 처리 (4분씩 나눠서)</button><p class="sub" style="margin-top:4px">구글이 거부한 구간만 건너뛰고 나머지를 받아써요. 설정에 Gemini 키가 있어야 하고, 끝날 때까지 화면을 켜 두세요.</p>` : ""}
     <button class="danger" id="bDel" style="width:100%;margin-top:24px">이 회의 삭제</button>`;
   document.getElementById("bBack").onclick = () => go("list");
+  wakeBadge();
   // 메모: 적는 대로 저장 (최신 기록을 다시 읽어서 메모만 바꿈)
   const tMemo = document.getElementById("tMemo");
   if (tMemo) {
