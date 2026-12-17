@@ -316,6 +316,8 @@ function explainError(msg){
   msg = String(msg || "");
   if (/NotFound|object can ?not be found|could not be found|NotReadable/i.test(msg))
     return "이 폰에 저장된 녹음 파일을 읽지 못했어요 (아이폰 사파리 저장소 문제). 녹음은 구글 드라이브 '회의노트' 폴더에도 저장돼 있어요. 드라이브 앱에서 이 회의 파일들(_1, _2 …)을 '파일'에 저장한 뒤, 목록 화면의 '파일 가져오기'로 한꺼번에 골라 넣으면 다시 정리할 수 있어요.";
+  if (/invalid argument/i.test(msg))
+    return "구글이 이 녹음 파일 형식을 읽지 못했어요 (" + msg + "). 아이폰 음성 메모를 '무손실'로 녹음한 파일이면 이렇게 될 수 있어요. 아래 '이 폰에서 다시 처리'를 누르면 폰에서 형식을 바꿔서 다시 보내요.";
   if (/\((OTHER|PROHIBITED_CONTENT|BLOCKLIST|SAFETY|RECITATION)\)/.test(msg) || /RECITATION/.test(msg))
     return "구글이 이 녹음 처리를 거부했어요. 음악, 유튜브, TV, 라디오처럼 저작권이 있는 소리가 섞여 있으면 이렇게 될 수 있어요. 실제 대화만 녹음해서 다시 해 보세요.";
   return msg;
@@ -1012,7 +1014,18 @@ async function splitAudio(blob, chunkSec, outRate = 16000){
   if (!Ctx) throw new Error("no audio");
   const buf = await blob.arrayBuffer();
   const ctx = new Ctx(1, outRate, outRate); // 이 빠르기(Hz)로 풀어서 WAV로 만듦
-  const ab = await new Promise((res, rej) => { const pr = ctx.decodeAudioData(buf, res, rej); if (pr && pr.then) pr.then(res, rej); });
+  const dec = (c, b) => new Promise((res, rej) => { const pr = c.decodeAudioData(b, res, rej); if (pr && pr.then) pr.then(res, rej); });
+  let ab;
+  try { ab = await dec(ctx, buf.slice(0)); }
+  catch(e1){
+    // 음성 메모 파일 등은 위 방법으로 못 푸는 경우가 있어서, 보통 방식으로 푼 뒤 16kHz로 다시 맞춤
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) throw e1;
+    const ac = new AC(); let raw;
+    try { raw = await dec(ac, buf.slice(0)); } finally { try { ac.close(); } catch(e){} }
+    const len = Math.max(1, Math.ceil(raw.duration * outRate));
+    const oc = new Ctx(1, len, outRate); const src = oc.createBufferSource(); src.buffer = raw; src.connect(oc.destination); src.start();
+    ab = await new Promise((res, rej) => { oc.oncomplete = ev => res(ev.renderedBuffer); const pr = oc.startRendering(); if (pr && pr.then) pr.then(res, rej); });
+  }
   const rate = ab.sampleRate, n = ab.length, chs = ab.numberOfChannels;
   const ch0 = ab.getChannelData(0), ch1 = chs > 1 ? ab.getChannelData(1) : null;
   const step = Math.floor(chunkSec * rate), out = [];
