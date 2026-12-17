@@ -11,6 +11,7 @@ const MODEL = 'gemini-flash-latest';
 
 const INLINE_LIMIT = 14 * 1024 * 1024; // 이보다 큰 녹음은 Gemini 파일 업로드 방식으로 보냄
 const ACTIVE = ['queued', 'transcribing', 'summarizing'];
+const WIN = 300; // 긴 녹음은 5분 구간씩 나눠서 받아씀 (한 번에 길게 받으면 답이 끊기거나 지어내는 일이 많아서)
 const P = PropertiesService.getScriptProperties();
 
 /* ===== 처음 한 번 실행 ===== */
@@ -59,6 +60,7 @@ function upload_(r) {
   const bytes = Utilities.base64Decode(b64);
   const file = folder_().createFile(Utilities.newBlob(bytes, mime, id + '_' + (part + 1) + '.' + ext_(mime)));
   // 앱이 조각을 동시에 올리므로, 회의 기록을 고치는 부분은 한 번에 하나씩
+  if (!Number(r.duration)) { const d = mp4Duration_(bytes); if (d) r.duration = d; } // 단축어로 올린 녹음은 길이를 파일에서 읽음
   const res = withLock_(() => uploadJob_(r, id, part, parts, mime, file, bytes.length));
   if (res.queued) kick_(); // 다 올라왔으면 1분 타이머를 기다리지 않고 바로 시작
   return { ok: true, id: id, received: res.got, parts: parts };
@@ -178,7 +180,7 @@ function step_(job) {
   if (job.attempts > 4) return fail_(job, job.lastError || '여러 번 시도했지만 처리하지 못했어요. 앱에서 다시 정리를 눌러 주세요.');
   saveJob_(job); // 시도 횟수를 먼저 저장 (중간에 멈춰도 무한 반복 안 되게)
   try {
-    if (job.status === 'queued') { job.status = 'transcribing'; job.step = 0; job.utterances = []; job.polished = false; }
+    if (job.status === 'queued') { job.status = 'transcribing'; job.step = 0; job.win = 0; job.utterances = []; job.polished = false; }
     if (job.status === 'transcribing') {
       const parts = job.parts.filter(Boolean);
       const i = job.step || 0;
@@ -186,15 +188,32 @@ function step_(job) {
       for (let k = 0; k < i; k++) offset += parts[k].duration || 0;
       const known = [];
       job.utterances.forEach(u => { if (known.indexOf(u.speaker) < 0) known.push(u.speaker); });
-      const res = gemini_([audioPart_(parts[i]), { text: transcribePrompt_(job, known) }], { fast: true });
+      // 이 조각이 5분보다 길면 5분 구간씩 나눠서 받아씀 (같은 파일에서 시간 구간을 지정)
+      const dur = parts[i].duration || 0;
+      const nWin = dur > WIN + 30 ? Math.ceil(dur / WIN) : 1;
+      const w = Math.min(job.win || 0, nWin - 1);
+      const from = w * WIN, to = Math.min(dur, (w + 1) * WIN);
+      let prompt = transcribePrompt_(job, known);
+      if (nWin > 1) prompt += '\n\n중요: 이 녹음 전체 길이는 약 ' + fmtTime_(dur) + '야. 이번에는 녹음의 ' + fmtTime_(from) + '부터 ' + fmtTime_(to) +
+        '까지 구간만 받아적어. 그 앞뒤 구간은 적지 마. time은 녹음 맨 처음(0:00)부터 잰 시점으로 적어. 이 구간에 말소리가 없으면 utterances를 빈 배열로 답해.';
+      const res = gemini_([audioPart_(parts[i]), { text: prompt }], { fast: true });
       const list = Array.isArray(res.utterances) ? res.utterances : (Array.isArray(res) ? res : []);
+      const recent = job.utterances.slice(-4).map(u => u.text);
       list.forEach(u => {
         const text = String(u.text || '').trim();
-        if (text) job.utterances.push({ speaker: String(u.speaker || '참석자').trim(), time: offset + parseTime_(u.time), text: text });
+        if (!text) return;
+        const t = parseTime_(u.time);
+        if (nWin > 1) {
+          if (t < from - 3 || t >= to + 2) return;   // 다른 구간 말은 버림 (그 구간 차례에 받아씀)
+          if (recent.indexOf(text) >= 0) return;      // 구간 경계에서 겹친 말
+        }
+        job.utterances.push({ speaker: String(u.speaker || '참석자').trim(), time: offset + t, text: text });
       });
-      // 길이를 모르는 파일(단축어로 올린 파일)은 마지막 말 시점으로 대신함
+      // 길이를 모르는 파일은 마지막 말 시점으로 대신함
       if (!parts[i].duration && job.utterances.length) parts[i].duration = Math.max(0, job.utterances[job.utterances.length - 1].time - offset) + 5;
-      job.step = i + 1; job.attempts = 0;
+      job.attempts = 0;
+      if (w + 1 < nWin) { job.win = w + 1; return saveJob_(job); }
+      job.win = 0; job.step = i + 1;
       if (job.step >= parts.length) {
         if (!job.utterances.length) { const e = new Error('녹음에서 말소리를 찾지 못했어요.'); e.permanent = true; throw e; }
         job.status = 'summarizing';
@@ -470,5 +489,28 @@ function parseTime_(s) {
   const p = String(s || '0').split(':').map(Number);
   if (p.some(isNaN)) return 0;
   return p.reduce((a, b) => a * 60 + b, 0);
+}
+// m4a(mp4) 파일 머리의 mvhd에서 길이(초)를 읽음. 못 읽으면 0
+function mp4Duration_(bytes) {
+  try {
+    const n = bytes.length, u = i => bytes[i] & 255;
+    const u32 = i => ((u(i) << 24) >>> 0) + (u(i + 1) << 16) + (u(i + 2) << 8) + u(i + 3);
+    const find = (s, e, name) => {
+      for (let i = s; i + 8 <= e;) {
+        let size = u32(i); const type = String.fromCharCode(u(i + 4), u(i + 5), u(i + 6), u(i + 7));
+        if (size === 1) size = u32(i + 12) + u32(i + 8) * 4294967296; else if (size === 0) size = e - i;
+        if (size < 8) return -1;
+        if (type === name) return i;
+        i += size;
+      }
+      return -1;
+    };
+    const moov = find(0, n, 'moov'); if (moov < 0) return 0;
+    const mv = find(moov + 8, moov + u32(moov), 'mvhd'); if (mv < 0) return 0;
+    const ver = u(mv + 8);
+    const ts = ver === 1 ? u32(mv + 28) : u32(mv + 20);
+    const du = ver === 1 ? u32(mv + 32) * 4294967296 + u32(mv + 36) : u32(mv + 24);
+    return ts ? Math.round(du / ts) : 0;
+  } catch (e) { return 0; }
 }
 function fmtTime_(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
