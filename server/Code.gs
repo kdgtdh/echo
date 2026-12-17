@@ -31,8 +31,12 @@ function doGet() {
 }
 function doPost(e) {
   let req;
-  try { req = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: '요청을 읽지 못했어요.' }); }
-  if (!req || req.token !== P.getProperty('TOKEN')) return out_({ ok: false, error: '서버 비밀번호가 맞지 않아요. 앱 설정을 확인해 주세요.' });
+  const len = (e && e.postData && e.postData.contents || '').length;
+  try { req = JSON.parse(e.postData.contents); } catch (err) { console.log('요청 읽기 실패 len=' + len + ' type=' + (e.postData && e.postData.type)); return out_({ ok: false, error: '요청을 읽지 못했어요.' }); }
+  const tokenOk = !!req && req.token === P.getProperty('TOKEN');
+  // 실행 기록에서 원인을 볼 수 있게 요약만 남김 (비밀번호·녹음 내용은 남기지 않음)
+  if (req && req.action !== 'list' && req.action !== 'get') console.log(JSON.stringify({ action: req.action, source: req.source || '', tokenOk: tokenOk, tokenLen: String(req.token || '').length, keys: Object.keys(req).join(','), dataLen: String(req.data || '').length, mime: req.mime || '', bodyLen: len }));
+  if (!tokenOk) return out_({ ok: false, error: '서버 비밀번호가 맞지 않아요. 앱 설정을 확인해 주세요.' });
   try {
     switch (req.action) {
       case 'ping': return out_({ ok: true });
@@ -46,6 +50,7 @@ function doPost(e) {
     }
     return out_({ ok: false, error: '알 수 없는 요청이에요.' });
   } catch (err) {
+    console.log('doPost 오류: ' + (req && req.action) + ' ' + String(err && err.message || err));
     return out_({ ok: false, error: String(err && err.message || err) });
   }
 }
