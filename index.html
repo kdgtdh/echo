@@ -599,7 +599,7 @@ document.getElementById("filePick").onchange = async e => {
   for (const f of files) {
     let b; try { b = new Blob([await f.arrayBuffer()], { type: f.type || guessMime(f.name) }); } catch(err){ return alert("파일을 읽지 못했어요: " + f.name + "\n'파일' 앱에 먼저 저장한 뒤 다시 골라 주세요."); }
     const dur = await blobDuration(b); total += dur || 0;
-    segments.push({ blob: b, mime: f.type || guessMime(f.name), duration: dur });
+    segments.push({ blob: b, mime: f.type || guessMime(f.name), duration: dur, imported: true, name: f.name });
   }
   const base = files[0].name.replace(/\.[^.]+$/, "").replace(/_\d+$/, "");
   const m = { id: uid(), title: base || "가져온 녹음", attendees: "", createdAt: Date.now(),
@@ -1098,6 +1098,11 @@ async function processMeeting(id, onlySummary){
         const seg = m.segments[i];
         let pieces = null;
         try { pieces = await splitAudio(seg.blob, 240); } catch(e){ pieces = null; }
+        // 다른 앱에서 가져온 파일은 원본 그대로 보내면 구글이 형식을 거부하는 경우가 많아서, 바꾸지 못하면 바로 알려 줌
+        if ((!pieces || !pieces.length) && seg.imported) {
+          const e = new Error(`'${seg.name || "가져온 파일"}'을(를) 이 폰에서 열지 못했어요. 음성 메모를 '무손실'로 녹음한 파일이면 열리지 않을 수 있어요. 아이폰 설정 → 앱 → 음성 메모 → 오디오 품질을 '압축됨'으로 바꾸고 녹음하거나, Echo로 녹음해 주세요.`);
+          e.permanent = true; throw e;
+        }
         if (pieces && pieces.length) pieces.forEach(pc => jobs.push({ blob: pc.blob, mime: "audio/wav", start: offset + pc.start, dur: pc.dur }));
         else jobs.push({ blob: seg.blob, mime: geminiMime(seg), start: offset, dur: seg.duration || 0 });
         offset += (pieces && pieces.length) ? pieces.reduce((a, x) => a + x.dur, 0) : (seg.duration || 0);
